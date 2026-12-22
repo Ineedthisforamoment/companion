@@ -1,0 +1,40 @@
+name: Build Companion
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Create project
+        run: npx --yes create-tauri-app@latest companion --template vanilla --manager npm --identifier com.companion.desktop --yes
+
+      - name: Add prototype files
+        working-directory: companion
+        run: ../setup.ps1
+
+      - name: Install packages
+        working-directory: companion
+        run: npm install
+
+      - name: Enable tray icon
+        working-directory: companion/src-tauri
+        run: cargo add tauri --features tray-icon
+
+      - name: Build app
+        working-directory: companion
+        run: npx tauri build --no-bundle
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-windows
+          path: companion/src-tauri/target/release/companion.exe
+          if-no-files-found: error
