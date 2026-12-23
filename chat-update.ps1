@@ -51,6 +51,7 @@ $chatMenuArm = @'
         "folder" => {
 '@
 Replace-Text "src-tauri\src\lib.rs" '        "folder" => {' $chatMenuArm
+Replace-Text "src-tauri\src\lib.rs" "            watch_cursor(window);" "            watch_cursor(window);`n            chat::create(app.handle())?;"
 Replace-Text "src\main.js" 'await listen("reload-art",' 'await listen("set-emotion", (e) => attempt(() => setEmotion(e.payload))); await listen("reload-art",'
 
 # Give the character stage the currently loaded identity and available expressions.
