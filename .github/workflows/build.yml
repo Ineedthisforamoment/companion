@@ -22,14 +22,18 @@ jobs:
         run: |
           ../setup.ps1
           ../art-update.ps1
+          ../chat-update.ps1
 
       - name: Install packages
         working-directory: companion
         run: npm install
 
-      - name: Enable tray icon
+      - name: Add Rust packages
         working-directory: companion/src-tauri
-        run: cargo add tauri --features tray-icon
+        run: |
+          cargo add tauri --features tray-icon
+          cargo add reqwest@0.12 --no-default-features --features "json,rustls-tls"
+          cargo add keyring@3 --features windows-native
 
       - name: Build app
         working-directory: companion
