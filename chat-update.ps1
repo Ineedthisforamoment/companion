@@ -46,8 +46,12 @@ Replace-Text "src-tauri\src\lib.rs" @'
 # Add "Open chat" to the tray menu.
 Replace-Text "src-tauri\src\lib.rs" 'let toggle = item("toggle", "Show / hide")?;' 'let toggle = item("toggle", "Show / hide")?; let chat_item = item("chat", "Open chat")?;'
 Replace-Text "src-tauri\src\lib.rs" '&[&toggle, &character,' '&[&chat_item, &toggle, &character,'
-Replace-Text "src-tauri\src\lib.rs" '        "folder" => {' '        "chat" => chat::open(app),`n        "folder" => {'
-Replace-Text "src-tauri\src\lib.rs" "            watch_cursor(window);" "            watch_cursor(window);`n            chat::create(app.handle())?;"
+$chatMenuArm = @'
+        "chat" => chat::open(app),
+        "folder" => {
+'@
+Replace-Text "src-tauri\src\lib.rs" '        "folder" => {' $chatMenuArm
+Replace-Text "src\main.js" 'await listen("reload-art",' 'await listen("set-emotion", (e) => attempt(() => setEmotion(e.payload))); await listen("reload-art",'
 
 # Give the character stage the currently loaded identity and available expressions.
 Replace-Text "src\main.js" '  await setEmotion(emotion);' '  await setEmotion(emotion); await invoke("set_stage", { character, emotions: Object.keys(emotions()) });'
