@@ -263,7 +263,7 @@ pub async fn analyze_screen(
             }],
             "stream": false,
             "temperature": 0.2,
-            "max_completion_tokens": 384,
+            "max_completion_tokens": 768,
             "venice_parameters": {
                 "include_venice_system_prompt": false
             }
