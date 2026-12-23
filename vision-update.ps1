@@ -1,6 +1,3 @@
-Create vision-update.ps1 in the repository’s top-level folder, beside setup.ps1 and screen-update.ps1. Paste in this corrected full script:
-powershell
-
 $ErrorActionPreference = "Stop"
 
 function Write-File($path, $text) {
@@ -53,18 +50,18 @@ $oldThumbnailCode = @'
     let thumbnail = DynamicImage::ImageRgba8(frame).thumbnail(720, 480);
 '@
 
-$newThumbnailCode = @'
-    let analysis_image = DynamicImage::ImageRgba8(frame.clone()).thumbnail(1280, 1280);
-    let mut analysis_bytes = Cursor::new(Vec::new());
-    analysis_image.write_to(&mut analysis_bytes, ImageFormat::Png)
-        .map_err(|e| format!("Could not prepare the image for Venice: {e}"))?;
-    let image_data_url = format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(analysis_bytes.into_inner())
-    );
-
-    let thumbnail = DynamicImage::ImageRgba8(frame).thumbnail(720, 480);
-'@
+$newThumbnailCode = @(
+'    let analysis_image = DynamicImage::ImageRgba8(frame.clone()).thumbnail(1280, 1280);',
+'    let mut analysis_bytes = Cursor::new(Vec::new());',
+'    analysis_image.write_to(&mut analysis_bytes, ImageFormat::Png)',
+'        .map_err(|e| format!("Could not prepare the image for Venice: {e}"))?;',
+'    let image_data_url = format!(',
+'        "data:image/png;base64,{}",',
+'        STANDARD.encode(analysis_bytes.into_inner())',
+'    );',
+'',
+'    let thumbnail = DynamicImage::ImageRgba8(frame).thumbnail(720, 480);'
+) -join "`n"
 
 Replace-Text "src-tauri\src\screen.rs" $oldThumbnailCode $newThumbnailCode
 
@@ -320,3 +317,33 @@ $("observe-analyze").addEventListener("click", async () => {
     $("observe-note").textContent = "No screenshot is available. Close this preview and capture the window again.";
     return;
   }
+button.disabled = true;
+  button.textContent = "Describing…";
+  showError(null);
+
+  try {
+    const description = await invoke("analyze_screen", {
+      imageDataUrl: observedImageDataUrl,
+      windowTitle: observedWindowTitle,
+      ocrText: $("observe-text").value.trim()
+    });
+
+    $("observe-text").value = String(description || "").trim();
+    $("observe-note").textContent =
+      "Description ready. Review or edit it, then click Add text to chat. The screenshot itself is not added to the chat.";
+  } catch (error) {
+    showError(error);
+    $("observe-note").textContent =
+      "Venice could not describe this screenshot. Check the error above; you can still type a description yourself.";
+  } finally {
+    button.disabled = false;
+    button.textContent = "Describe with Venice";
+  }
+});
+
+$("observe-dialog").addEventListener("close", () => {
+  observedImageDataUrl = "";
+});
+'@
+
+Write-Host "Private DeepSeek screen analysis files generated."
