@@ -32,8 +32,13 @@ jobs:
         working-directory: companion/src-tauri
         run: |
           cargo add tauri --features tray-icon
-          cargo add reqwest@0.12 --no-default-features --features "json,rustls-tls"
+          cargo add serde --features derive
+          cargo add serde_json
+          cargo add reqwest@0.12 --no-default-features --features "json,rustls-tls,stream"
           cargo add keyring@3 --features windows-native
+          cargo add futures-util@0.3
+          cargo add tokio@1 --features macros,time
+          cargo add tokio-util@0.7 --features rt
 
       - name: Build app
         working-directory: companion
