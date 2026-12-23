@@ -1017,14 +1017,16 @@ $newAuditionVolumeLine = @'
 '@
 Replace-Text "src\chat.js" $oldAuditionVolumeLine $newAuditionVolumeLine
 
-$oldLiveVolumeLine = @'
-      audio.volume = volume;
+$oldLiveReplyVolume = @'
+    audio.volume = Number($("voice-volume").value) / 100;
 '@
-$newLiveVolumeLine = @'
-      audio.volume = volume;
-      audio.playbackRate = modelId === "elevenlabs-tts-v4" ? speed : 1;
+$newLiveReplyVolume = @'
+    audio.volume = Number($("voice-volume").value) / 100;
+    audio.playbackRate = $("voice-model").value === "elevenlabs-tts-v4"
+      ? Number($("voice-speed").value)
+      : 1;
 '@
-Replace-Text "src\chat.js" $oldLiveVolumeLine $newLiveVolumeLine
+Replace-Text "src\chat.js" $oldLiveReplyVolume $newLiveReplyVolume
 
 Write-Host "Seraphina and live voice replies configured."
 
