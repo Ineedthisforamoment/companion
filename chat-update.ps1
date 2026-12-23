@@ -907,8 +907,11 @@ function finishBubble(ref, message) {
 
 function renderMessages(messages) {
   const wasNear = nearBottom();
-  $("messages").replaceChildren();
-  $("empty-state").hidden = messages.length > 0;
+  const list = $("messages");
+  const emptyState = $("empty-state");
+  list.replaceChildren();
+  list.append(emptyState);
+  emptyState.hidden = messages.length > 0;
   for (const message of messages) makeBubble(message);
   scrollIfFollowing(wasNear);
 }
