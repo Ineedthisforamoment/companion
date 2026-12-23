@@ -29,6 +29,7 @@ jobs:
           ../voice-audition-update.ps1
           ../voice-diagnostics-update.ps1
           ../voice-playback-update.ps1
+          ../voice-streaming-update.ps1
 
       - name: Install packages
         working-directory: companion
