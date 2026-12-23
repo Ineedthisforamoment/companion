@@ -25,6 +25,7 @@ jobs:
           ../chat-update.ps1
           ../screen-update.ps1
           ../vision-update.ps1
+          ../screen-settings-update.ps1
 
       - name: Install packages
         working-directory: companion
