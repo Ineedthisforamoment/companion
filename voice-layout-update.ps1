@@ -1483,6 +1483,52 @@ footer, #live-voice-status, #voice-reply-audio, #empty-state {
 }
 '@
 
+# --- Make the chat transparent as soon as it opens ---
+
+# Remove the thin outline Windows draws around frameless windows.
+$oldTransparentLine = @'
+        .transparent(true)
+'@
+$newTransparentLine = @'
+        .transparent(true)
+        .shadow(false)
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldTransparentLine $newTransparentLine
+
+# Refresh the window each time the chat is opened.
+$oldOpenChat = @'
+pub fn open(app: &AppHandle) {
+'@
+$newOpenChat = @'
+pub fn open(app: &AppHandle) {
+    refresh_chat_transparency(app.clone());
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldOpenChat $newOpenChat
+
+Append-File "src-tauri\src\chat.rs" @'
+
+// Resizes the chat by one pixel and back so Windows drops the white background.
+fn refresh_chat_transparency(app: AppHandle) {
+    std::thread::spawn(move || {
+        for delay in [250u64, 900] {
+            std::thread::sleep(Duration::from_millis(delay));
+            let Some(window) = app.get_webview_window("chat") else {
+                return;
+            };
+            let Ok(size) = window.inner_size() else {
+                continue;
+            };
+            if size.width == 0 || size.height == 0 {
+                continue;
+            }
+            let _ = window.set_size(tauri::PhysicalSize::new(size.width + 1, size.height));
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = window.set_size(tauri::PhysicalSize::new(size.width, size.height));
+        }
+    });
+}
+'@
+
 Write-Host "Transparent chat surfaces and floating Exit control generated."
 
 Write-Host "Discord-style chat window, Pin, opacity, and compact Settings controls generated."
