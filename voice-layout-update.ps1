@@ -521,6 +521,7 @@ async function speakEmberReply(text) {
 }
 
 initializeLiveVoiceReplies();
+'@
 
 Write-Host "Seraphina and live voice replies configured."
 
