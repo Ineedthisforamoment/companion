@@ -1028,6 +1028,46 @@ $newLiveReplyVolume = @'
 '@
 Replace-Text "src\chat.js" $oldLiveReplyVolume $newLiveReplyVolume
 
+# Open the chat window automatically when Ember starts.
+$oldCreateChat = @'
+            chat::create(app.handle())?;
+'@
+$newCreateChat = @'
+            chat::create(app.handle())?;
+            chat::open(app.handle());
+'@
+Replace-Text "src-tauri\src\lib.rs" $oldCreateChat $newCreateChat
+
+# Add a tray-menu item that toggles the same Mute button used in chat.
+Replace-Text "src-tauri\src\lib.rs" `
+  'let chat_item = item("chat", "Open chat")?;' `
+  'let chat_item = item("chat", "Open chat")?; let mute_item = item("mute", "Mute / unmute speech")?;'
+
+Replace-Text "src-tauri\src\lib.rs" `
+  '&[&chat_item, &toggle, &character,' `
+  '&[&chat_item, &toggle, &mute_item, &character,'
+
+$oldTrayHandler = @'
+        "chat" => chat::open(app),
+        "folder" => {
+'@
+$newTrayHandler = @'
+        "chat" => chat::open(app),
+        "mute" => {
+            let _ = app.emit_to("chat", "tray-toggle-mute", ());
+        },
+        "folder" => {
+'@
+Replace-Text "src-tauri\src\lib.rs" $oldTrayHandler $newTrayHandler
+
+# Route the tray-menu action through the existing chat-window Mute button.
+Append-File "src\chat.js" @'
+
+await listen("tray-toggle-mute", () => {
+  $("mute-toggle").click();
+});
+'@
+
 Write-Host "Seraphina and live voice replies configured."
 
 Write-Host "App-wide speech volume, ElevenLabs v4, and corner layout generated."
