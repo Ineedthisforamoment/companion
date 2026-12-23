@@ -19,7 +19,9 @@ jobs:
 
       - name: Add prototype files
         working-directory: companion
-        run: ../setup.ps1
+        run: |
+          ../setup.ps1
+          ../art-update.ps1
 
       - name: Install packages
         working-directory: companion
