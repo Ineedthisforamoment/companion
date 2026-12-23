@@ -1249,6 +1249,262 @@ async function initializeChatWindowControls() {
 await initializeChatWindowControls();
 '@
 
+# --- Chat window redesign: frameless shell, Settings gear, Pin, opacity ---
+
+# Replace the text Settings button with a compact gear button.
+$oldSettingsButton = @'
+        <button id="settings-toggle" class="secondary" type="button">Settings</button>
+'@
+$newSettingsButton = @'
+        <button id="settings-toggle" class="secondary icon-button" type="button"
+                aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
+               fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+          </svg>
+        </button>
+'@
+Replace-Text "src\chat.html" $oldSettingsButton $newSettingsButton
+
+# Put a shared controls area inside the existing Settings panel.
+$oldSettingsStart = @'
+    <section id="settings" hidden>
+'@
+$newSettingsStart = @'
+    <section id="settings" hidden>
+      <h3 class="settings-section-title">Companion controls</h3>
+      <div id="settings-main-actions" class="settings-main-actions"></div>
+      <button id="hide-chat" class="secondary" type="button">Hide chat</button>
+      <h3 class="settings-section-title">Chat and account settings</h3>
+'@
+Replace-Text "src\chat.html" $oldSettingsStart $newSettingsStart
+
+# Add the Pin button. It will be moved into Settings with the other controls.
+$oldMuteButton = @'
+        <button id="mute-toggle" class="secondary" type="button" aria-pressed="false">Mute</button>
+'@
+$newMuteButton = @'
+        <button id="mute-toggle" class="secondary" type="button" aria-pressed="false">Mute</button>
+        <button id="pin-window" class="secondary" type="button" aria-pressed="false">Pin</button>
+'@
+Replace-Text "src\chat.html" $oldMuteButton $newMuteButton
+
+# Add the opacity slider to Settings. The minimum is 20%, never zero.
+$oldUsageLine = @'
+      <small id="usage">Approximate API use this chat: $0.00000</small>
+'@
+$newUsageLine = @'
+      <div class="settings-row window-opacity-row">
+        <label for="window-opacity">Window opacity <output id="window-opacity-value">100%</output></label>
+        <input id="window-opacity" type="range" min="20" max="100" step="5" value="100" />
+      </div>
+      <small>Lower opacity lets the desktop show through. Ember's avatar is unaffected.</small>
+      <small id="usage">Approximate API use this chat: $0.00000</small>
+'@
+Replace-Text "src\chat.html" $oldUsageLine $newUsageLine
+
+# Remove the native Windows title bar. The custom header becomes the drag area.
+Replace-Text "src\chat.html" `
+  '<header>' `
+  '<header data-tauri-drag-region>'
+
+$oldChatWindowSettings = @'
+        .min_inner_size(320.0, 400.0)
+        .visible(false)
+'@
+$newChatWindowSettings = @'
+        .min_inner_size(320.0, 400.0)
+        .decorations(false)
+        .transparent(true)
+        .visible(false)
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldChatWindowSettings $newChatWindowSettings
+
+# Allow the chat window's Pin button to set always-on-top.
+Replace-Text "src-tauri\capabilities\default.json" `
+  '"core:window:allow-start-dragging"' `
+  '"core:window:allow-start-dragging", "core:window:allow-set-always-on-top"'
+
+# Use Tauri's current-window API for Pin and Hide chat.
+Replace-Text "src\chat.js" `
+  'const { listen } = window.__TAURI__.event;' `
+  @'
+const { listen } = window.__TAURI__.event;
+const { getCurrentWindow } = window.__TAURI__.window;
+'@
+
+Append-File "src\chat.css" @'
+
+/* Discord-inspired surfaces and accent */
+:root {
+  color-scheme: dark;
+  --bg: #313338;
+  --surface: #2b2d31;
+  --surface-2: #383a40;
+  --text: #f2f3f5;
+  --muted: #b5bac1;
+  --accent: #5865f2;
+}
+html { background: transparent; }
+body {
+  border: 1px solid #45474e;
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .38), inset 0 1px rgba(255, 255, 255, .06);
+  overflow: hidden;
+}
+header {
+  background: #2b2d31;
+  border-bottom-color: #232428;
+}
+#settings {
+  background: #2b2d31;
+  border-bottom-color: #232428;
+}
+select, input, textarea {
+  background: #1e1f22;
+  border-color: #3f4147;
+}
+button {
+  background: #5865f2;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+button:hover { background: #4752c4; }
+button.secondary {
+  background: #383a40;
+  border: 1px solid #45474e;
+  color: #dbdee1;
+}
+button.secondary:hover { background: #45474e; }
+button.secondary.is-pinned {
+  background: #4752c4;
+  border-color: #7983ff;
+  color: #fff;
+}
+button.icon-button {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.settings-section-title {
+  margin: 4px 0;
+  color: #f2f3f5;
+  font-size: 13px;
+}
+.settings-main-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+#hide-chat { align-self: flex-start; }
+.window-opacity-row { align-items: center; }
+#window-opacity { width: 100%; }
+#window-opacity-value { float: right; color: #b5bac1; }
+.message.user { background: #5865f2; }
+.message.assistant { background: #2b2d31; }
+#message-input:focus, select:focus, input:focus, textarea:focus {
+  outline: 2px solid rgba(88, 101, 242, .65);
+  outline-offset: 1px;
+}
+'@
+
+Append-File "src\chat.js" @'
+
+const CHAT_PIN_STORAGE_KEY = "companion.chatPinned";
+const CHAT_OPACITY_STORAGE_KEY = "companion.chatOpacity";
+
+async function initializeChatWindowRedesign() {
+  const chatWindow = getCurrentWindow();
+  const pinButton = $("pin-window");
+  const controlsArea = $("settings-main-actions");
+
+  // Relocate the existing header controls into the Settings panel.
+  for (const id of [
+    "new-chat",
+    "observe-window",
+    "voice-open",
+    "mute-toggle",
+    "pin-window"
+  ]) {
+    const button = $(id);
+    if (button && controlsArea) controlsArea.append(button);
+  }
+
+  $("hide-chat").addEventListener("click", async () => {
+    await chatWindow.hide();
+  });
+
+  let pinned = false;
+  try {
+    pinned = localStorage.getItem(CHAT_PIN_STORAGE_KEY) === "true";
+  } catch {}
+
+  const updatePinButton = () => {
+    pinButton.textContent = pinned ? "Pinned" : "Pin";
+    pinButton.setAttribute("aria-pressed", String(pinned));
+    pinButton.classList.toggle("is-pinned", pinned);
+  };
+
+  try {
+    await chatWindow.setAlwaysOnTop(pinned);
+    updatePinButton();
+  } catch (error) {
+    showError(error);
+  }
+
+  pinButton.addEventListener("click", async () => {
+    const nextPinned = !pinned;
+    try {
+      await chatWindow.setAlwaysOnTop(nextPinned);
+      pinned = nextPinned;
+      try {
+        localStorage.setItem(CHAT_PIN_STORAGE_KEY, String(pinned));
+      } catch {}
+      updatePinButton();
+    } catch (error) {
+      showError(error);
+    }
+  });
+
+  const opacitySlider = $("window-opacity");
+  const opacityValue = $("window-opacity-value");
+  let savedOpacity = 100;
+
+  try {
+    const stored = Number(localStorage.getItem(CHAT_OPACITY_STORAGE_KEY));
+    if (Number.isFinite(stored)) {
+      savedOpacity = Math.max(20, Math.min(100, stored));
+    }
+  } catch {}
+
+  const applyOpacity = () => {
+    const parsed = Number(opacitySlider.value);
+    const opacity = Number.isFinite(parsed)
+      ? Math.max(20, Math.min(100, parsed))
+      : 100;
+
+    opacitySlider.value = String(opacity);
+    opacityValue.textContent = `${opacity}%`;
+    document.documentElement.style.opacity = String(opacity / 100);
+
+    try {
+      localStorage.setItem(CHAT_OPACITY_STORAGE_KEY, String(opacity));
+    } catch {}
+  };
+
+  opacitySlider.value = String(savedOpacity);
+  applyOpacity();
+  opacitySlider.addEventListener("input", applyOpacity);
+}
+
+await initializeChatWindowRedesign();
+'@
+
+Write-Host "Discord-style chat window, Pin, opacity, and compact Settings controls generated."
+
 Write-Host "Chat theme, Pin, and opacity controls added."
 
 Write-Host "Seraphina and live voice replies configured."
