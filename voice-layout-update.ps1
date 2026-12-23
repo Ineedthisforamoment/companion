@@ -1346,6 +1346,145 @@ async function initializeChatWindowRedesign() {
 await initializeChatWindowRedesign();
 '@
 
+# --- Floating phone-style chat surface and Exit button ---
+
+# Put the X button at the top-right. It exits the app rather than hiding it.
+$oldHeaderEnd = @'
+    </header>
+'@
+$newHeaderEnd = @'
+    </header>
+    <button id="exit-chat" class="floating-exit" type="button"
+            aria-label="Exit Ember" title="Exit">×</button>
+'@
+Replace-Text "src\chat.html" $oldHeaderEnd $newHeaderEnd
+
+# Move Hide beside the Settings gear; add a true app-exit command for the X.
+$oldHideHandler = @'
+  $("hide-chat").addEventListener("click", async () => {
+    await chatWindow.hide();
+  });
+'@
+$newHideHandler = @'
+  const headerActions = document.querySelector(".header-actions");
+  headerActions.insertBefore($("hide-chat"), $("settings-toggle"));
+
+  $("hide-chat").addEventListener("click", async () => {
+    await chatWindow.hide();
+  });
+
+  $("exit-chat").addEventListener("click", async () => {
+    try {
+      await invoke("exit_app");
+    } catch (error) {
+      showError(error);
+    }
+  });
+'@
+Replace-Text "src\chat.js" $oldHideHandler $newHideHandler
+
+# Register the app-exit command with Tauri.
+$oldExitHandler = @'
+            chat::cancel_voice_generation,
+'@
+$newExitHandler = @'
+            chat::cancel_voice_generation,
+            chat::exit_app,
+'@
+Replace-Text "src-tauri\src\lib.rs" $oldExitHandler $newExitHandler
+
+Append-File "src-tauri\src\chat.rs" @'
+
+#[tauri::command]
+pub fn exit_app(app: AppHandle) {
+    app.exit(0);
+}
+'@
+
+Append-File "src\chat.css" @'
+
+/* Transparent canvas: show only the floating controls, bubbles and composer. */
+html, body {
+  background: transparent !important;
+}
+body {
+  position: relative;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+header {
+  position: relative;
+  flex: 0 0 44px;
+  height: 44px;
+  justify-content: flex-start;
+  padding: 7px 48px 7px 8px;
+  background: transparent !important;
+  border: 0 !important;
+}
+header .title-block { display: none; }
+header .header-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+}
+#exit-chat {
+  position: absolute;
+  z-index: 30;
+  top: 7px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0 0 2px;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 11px;
+  background: rgba(43,45,49,.94);
+  color: #f2f3f5;
+  box-shadow: 0 3px 10px rgba(0,0,0,.35), inset 0 1px rgba(255,255,255,.1);
+  font-size: 24px;
+  line-height: 1;
+}
+#exit-chat:hover { background: #ed4245; }
+#messages, #composer { background: transparent !important; }
+#messages { padding-top: 6px; }
+.message {
+  border: 1px solid rgba(255,255,255,.09);
+  box-shadow: 0 3px 12px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.08);
+}
+.message.user {
+  border-radius: 18px 18px 5px 18px;
+}
+.message.assistant {
+  border-radius: 18px 18px 18px 5px;
+}
+#message-input {
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 18px;
+  background: rgba(43,45,49,.94);
+  box-shadow: 0 3px 12px rgba(0,0,0,.3), inset 0 1px rgba(255,255,255,.08);
+}
+#composer button, .header-actions button {
+  border-radius: 12px;
+  box-shadow: 0 3px 10px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.08);
+}
+#settings {
+  margin: 4px 8px;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 15px;
+  background: rgba(43,45,49,.96);
+  box-shadow: 0 8px 24px rgba(0,0,0,.35), inset 0 1px rgba(255,255,255,.08);
+}
+footer, #live-voice-status, #voice-reply-audio, #empty-state {
+  display: none !important;
+}
+'@
+
+Write-Host "Transparent chat surfaces and floating Exit control generated."
+
 Write-Host "Discord-style chat window, Pin, opacity, and compact Settings controls generated."
 
 Write-Host "Chat theme, Pin, and opacity controls added."
