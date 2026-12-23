@@ -28,23 +28,54 @@ function Append-File($path, $text) {
 
 # Allow the Tauri WebView to play the Blob audio created for previews.
 $configPath = Join-Path $PWD.Path "src-tauri\tauri.conf.json"
-$configText = [IO.File]::ReadAllText($configPath)
+$configObject = Get-Content -Raw -Path $configPath | ConvertFrom-Json
 
-$oldFragment = "img-src 'self' data:; style-src 'self' 'unsafe-inline';"
-$newFragment = "img-src 'self' data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline';"
+if ($null -eq $configObject.app.security) {
+  throw "The Tauri security settings are missing from src-tauri\tauri.conf.json."
+}
 
-if (-not $configText.Contains("media-src 'self' blob: data:")) {
-  if (-not $configText.Contains($oldFragment)) {
-    throw "Could not find the CSP image/style fragment in src-tauri\tauri.conf.json."
+$csp = [string]$configObject.app.security.csp
+
+if ([string]::IsNullOrWhiteSpace($csp)) {
+  $csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+}
+
+$directives = @(
+  $csp -split ";" |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ }
+)
+
+$mediaIndex = -1
+for ($i = 0; $i -lt $directives.Count; $i++) {
+  if ($directives[$i] -match "^media-src(\s|$)") {
+    $mediaIndex = $i
+    break
+  }
+}
+
+if ($mediaIndex -ge 0) {
+  $existingSources = $directives[$mediaIndex] -replace "^media-src\s*", ""
+  $sources = @($existingSources -split "\s+" | Where-Object { $_ })
+
+  foreach ($requiredSource in @("'self'", "blob:", "data:")) {
+    if ($sources -notcontains $requiredSource) {
+      $sources += $requiredSource
+    }
   }
 
-  $configText = $configText.Replace($oldFragment, $newFragment)
-  [IO.File]::WriteAllText(
-    $configPath,
-    $configText,
-    (New-Object Text.UTF8Encoding($false))
-  )
+  $directives[$mediaIndex] = "media-src " + ($sources -join " ")
+} else {
+  $directives += "media-src 'self' blob: data:"
 }
+
+$configObject.app.security.csp = $directives -join "; "
+
+[IO.File]::WriteAllText(
+  $configPath,
+  ($configObject | ConvertTo-Json -Depth 100),
+  (New-Object Text.UTF8Encoding($false))
+)
 # Add a persistent app-wide speech volume slider to the voice audition panel.
 $oldSpeedBlock = @'
       <label for="voice-speed">Speaking speed <output id="voice-speed-value">1.00×</output></label>
