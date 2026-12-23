@@ -55,7 +55,6 @@ Replace-Text "src\main.js" 'await listen("reload-art",' 'await listen("set-emoti
 
 # Give the character stage the currently loaded identity and available expressions.
 Replace-Text "src\main.js" '  await setEmotion(emotion);' '  await setEmotion(emotion); await invoke("set_stage", { character, emotions: Object.keys(emotions()) });'
-Replace-Text "src\main.js" 'await listen("reload-art",' 'await listen("set-emotion", (e) => attempt(() => setEmotion(e.payload)));`nawait listen("reload-art",'
 Replace-Text "src\main.js" '  setTalking(talkTimer === null);' '  invoke("open_chat");'
 
 # Let the chat window use the same Tauri commands.
