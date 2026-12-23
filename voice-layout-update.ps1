@@ -1529,6 +1529,149 @@ fn refresh_chat_transparency(app: AppHandle) {
 }
 '@
 
+# --- Floating controls and transparent phone-style chat ---
+
+# Add the cross button after the chat header.
+$oldChatHeaderEnd = @'
+    </header>
+'@
+$newChatHeaderEnd = @'
+    </header>
+    <button id="exit-chat" class="floating-exit" type="button"
+            aria-label="Exit Ember" title="Exit">×</button>
+'@
+Replace-Text "src\chat.html" $oldChatHeaderEnd $newChatHeaderEnd
+
+# Make the cross quit the app, rather than hide the chat window to the tray.
+$oldExitCommand = @'
+            chat::cancel_voice_generation,
+'@
+$newExitCommand = @'
+            chat::cancel_voice_generation,
+            chat::exit_app,
+'@
+Replace-Text "src-tauri\src\lib.rs" $oldExitCommand $newExitCommand
+
+Append-File "src-tauri\src\chat.rs" @'
+
+#[tauri::command]
+pub fn exit_app(app: AppHandle) {
+    app.exit(0);
+}
+'@
+
+# Move Hide beside the gear and wire the cross to the new exit command.
+Append-File "src\chat.js" @'
+
+const headerControls = document.querySelector(".header-actions");
+if (headerControls && $("hide-chat") && $("settings-toggle")) {
+  headerControls.insertBefore($("hide-chat"), $("settings-toggle"));
+}
+
+$("exit-chat").addEventListener("click", async () => {
+  try {
+    await invoke("exit_app");
+  } catch (error) {
+    showError(error);
+  }
+});
+'@
+
+Append-File "src\chat.css" @'
+
+/* No opaque window-sized panel: only the chat elements receive surfaces. */
+html, body {
+  background: transparent !important;
+}
+body {
+  position: relative;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+
+/* Compact floating controls: Hide and Settings at left, Exit at right. */
+header {
+  position: relative;
+  flex: 0 0 44px;
+  height: 44px;
+  justify-content: flex-start;
+  padding: 7px 48px 7px 8px;
+  background: transparent !important;
+  border: 0 !important;
+}
+header .title-block { display: none !important; }
+header .header-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+}
+#exit-chat {
+  position: absolute;
+  z-index: 30;
+  top: 7px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0 0 2px;
+  border: 1px solid rgba(255,255,255,.15);
+  border-radius: 11px;
+  background: rgba(43,45,49,.94);
+  color: #f2f3f5;
+  box-shadow: 0 3px 10px rgba(0,0,0,.35), inset 0 1px rgba(255,255,255,.1);
+  font-size: 24px;
+  line-height: 1;
+}
+#exit-chat:hover { background: #ed4245; }
+
+#messages, #composer { background: transparent !important; }
+#messages { padding: 8px 12px 10px; gap: 10px; }
+.message {
+  border: 1px solid rgba(255,255,255,.1);
+  box-shadow: 0 3px 12px rgba(0,0,0,.3), inset 0 1px rgba(255,255,255,.08);
+  backdrop-filter: blur(8px);
+}
+.message.user {
+  border-radius: 18px 18px 5px 18px;
+  background: rgba(88,101,242,.94);
+}
+.message.assistant {
+  border-radius: 18px 18px 18px 5px;
+  background: rgba(43,45,49,.94);
+}
+#composer { padding: 8px 12px 10px; }
+#message-input {
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 18px;
+  background: rgba(43,45,49,.94);
+  box-shadow: 0 3px 12px rgba(0,0,0,.3), inset 0 1px rgba(255,255,255,.08);
+}
+#composer button, .header-actions button {
+  border-radius: 12px;
+  box-shadow: 0 3px 10px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.08);
+}
+#settings {
+  position: absolute;
+  z-index: 25;
+  top: 50px;
+  left: 8px;
+  right: 8px;
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  border: 1px solid rgba(255,255,255,.13);
+  border-radius: 15px;
+  background: rgba(43,45,49,.97);
+  box-shadow: 0 8px 24px rgba(0,0,0,.4), inset 0 1px rgba(255,255,255,.08);
+}
+footer, #empty-state { display: none !important; }
+'@
+
+Write-Host "Floating controls and transparent chat surfaces generated."
+
 Write-Host "Transparent chat surfaces and floating Exit control generated."
 
 Write-Host "Discord-style chat window, Pin, opacity, and compact Settings controls generated."
