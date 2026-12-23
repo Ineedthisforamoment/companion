@@ -40,7 +40,7 @@ $oldTransportError = @'
 '@
 
 $newTransportError = @'
-            .map_err(|e| format!("Speech request transport error: {e}"))?;
+            .map_err(|e| format!("Speech request transport error: {e:?}"))?;
 '@
 
 Replace-Text "src-tauri\src\chat.rs" $oldTransportError $newTransportError
