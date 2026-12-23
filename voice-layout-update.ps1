@@ -523,6 +523,447 @@ async function speakEmberReply(text) {
 initializeLiveVoiceReplies();
 '@
 
+# --- Live reply timing, thinking banner, and persistent Mute toggle ---
+
+# Fix the earlier literal `n replacements in the generated JavaScript.
+$badGuard = @'
+  if (!text || busy) return;`n  stopLiveSpeech();
+'@
+$goodGuard = @'
+  if (!text || busy) return;
+  stopLiveSpeech();
+'@
+Replace-Text "src\chat.js" $badGuard $goodGuard
+
+$badReplyHook = @'
+    finishBubble(assistantBubble, result);`n    if ($("voice-replies-enabled").checked) void speakEmberReply(result.content);
+'@
+$goodReplyHook = @'
+    await presentLiveReply(result, assistantBubble);
+'@
+Replace-Text "src\chat.js" $badReplyHook $goodReplyHook
+
+# Add a persistent Mute button beside Voice audition.
+$oldVoiceButton = @'
+        <button id="voice-open" class="secondary" type="button">Voice audition</button>
+'@
+$newVoiceButton = @'
+        <button id="voice-open" class="secondary" type="button">Voice audition</button>
+        <button id="mute-toggle" class="secondary" type="button" aria-pressed="false">Mute</button>
+'@
+Replace-Text "src\chat.html" $oldVoiceButton $newVoiceButton
+
+# Keep the existing saved speech preference internally, but replace its
+# settings checkbox with the visible Mute button.
+$oldSpeechCheckbox = @'
+      <label class="voice-reply-setting"><input id="voice-replies-enabled" type="checkbox" checked /> Speak Ember's replies automatically</label>
+'@
+$newSpeechCheckbox = @'
+      <input id="voice-replies-enabled" type="checkbox" checked hidden aria-hidden="true" />
+'@
+Replace-Text "src\chat.html" $oldSpeechCheckbox $newSpeechCheckbox
+
+# Add the animated thinking banner directly above the composer.
+$oldComposer = @'
+    <form id="composer">
+'@
+$newComposer = @'
+    <div id="thinking-banner" hidden role="status" aria-live="polite">
+      <span id="thinking-label">Ember is thinking</span>
+      <span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+    </div>
+    <form id="composer">
+'@
+Replace-Text "src\chat.html" $oldComposer $newComposer
+
+Append-File "src\chat.css" @'
+
+#thinking-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 27px;
+  padding: 3px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.thinking-dots { display: inline-flex; align-items: center; gap: 4px; }
+.thinking-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d5a18d;
+  animation: thinking-wave 1s ease-in-out infinite;
+}
+.thinking-dots span:nth-child(2) { animation-delay: .15s; }
+.thinking-dots span:nth-child(3) { animation-delay: .3s; }
+@keyframes thinking-wave {
+  0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+  30% { transform: translateY(-5px); opacity: 1; }
+}
+button.secondary.muted {
+  background: #8b3e36;
+  border: 1px solid #d18375;
+}
+'@
+
+# Keep streamed reply chunks hidden while Ember is thinking and her voice
+# is being generated. The completed reply will be typed after audio is ready.
+$oldDeltaHandler = @'
+await listen("chat-delta", (event) => {
+  if (!requestId || event.payload?.requestId !== requestId || !activeBubble) return;
+  const wasNear = nearBottom();
+  const current = activeBubble.body.textContent === "Thinking…" ? "" : activeBubble.body.textContent;
+  activeBubble.body.textContent = current + (event.payload.delta || "");
+  scrollIfFollowing(wasNear);
+});
+'@
+$newDeltaHandler = @'
+await listen("chat-delta", (event) => {
+  if (!requestId || event.payload?.requestId !== requestId) return;
+  $("thinking-banner").hidden = false;
+});
+'@
+Replace-Text "src\chat.js" $oldDeltaHandler $newDeltaHandler
+
+# Show the thinking banner as soon as a new message is submitted.
+$oldBusyStart = @'
+  activeBubble = assistantBubble;
+  setBusy(true);
+'@
+$newBusyStart = @'
+  activeBubble = assistantBubble;
+  setBusy(true);
+  $("thinking-label").textContent = "Ember is thinking";
+  $("thinking-banner").hidden = false;
+'@
+Replace-Text "src\chat.js" $oldBusyStart $newBusyStart
+
+# Cancel any in-progress speech generation when audio is stopped or muted.
+# Also stop both the live-reply player and the audition player.
+$oldStopFunction = @'
+function stopLiveSpeech() {
+  liveSpeechGeneration += 1;
+
+  const audio = $("voice-reply-audio");
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+
+  if (liveSpeechObjectUrl) {
+    URL.revokeObjectURL(liveSpeechObjectUrl);
+    liveSpeechObjectUrl = "";
+  }
+
+  audio.hidden = true;
+  $("voice-stop-reply").hidden = true;
+}
+'@
+$newStopFunction = @'
+function stopLiveSpeech() {
+  liveSpeechGeneration += 1;
+
+  for (const audio of document.querySelectorAll("audio")) {
+    audio.pause();
+    try { audio.currentTime = 0; } catch {}
+    audio.removeAttribute("src");
+    audio.load();
+  }
+
+  if (liveSpeechObjectUrl) {
+    URL.revokeObjectURL(liveSpeechObjectUrl);
+    liveSpeechObjectUrl = "";
+  }
+
+  if (window.voicePreviewObjectUrl) {
+    URL.revokeObjectURL(window.voicePreviewObjectUrl);
+    window.voicePreviewObjectUrl = "";
+  }
+
+  $("voice-reply-audio").hidden = true;
+  $("voice-audio").hidden = true;
+  $("voice-stop-reply").hidden = true;
+
+  if (pendingReplyTypingStart) {
+    const startTyping = pendingReplyTypingStart;
+    pendingReplyTypingStart = null;
+    startTyping();
+  }
+
+  void invoke("cancel_voice_generation").catch(() => {});
+}
+'@
+Replace-Text "src\chat.js" $oldStopFunction $newStopFunction
+
+# Register and manage a cancellable TTS generation state in Tauri.
+Replace-Text "src-tauri\src\chat.rs" `
+  '    sync::{Arc, Mutex},' `
+  '    sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex},'
+
+$oldVoiceCommand = @'
+#[tauri::command]
+pub async fn generate_voice_preview(
+    model_id: String,
+    voice: String,
+    text: String,
+    speed: f64,
+) -> Result<String, String> {
+'@
+$newVoiceCommand = @'
+async fn generate_voice_preview_inner(
+    model_id: String,
+    voice: String,
+    text: String,
+    speed: f64,
+) -> Result<String, String> {
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldVoiceCommand $newVoiceCommand
+
+Replace-Text "src-tauri\src\lib.rs" `
+  '.manage(chat::PreferencesState::default())' `
+  '.manage(chat::PreferencesState::default()).manage(chat::VoiceGenerationState::default())'
+
+Replace-Text "src-tauri\src\lib.rs" `
+  '            chat::generate_voice_preview,' `
+  '            chat::generate_voice_preview,`n            chat::cancel_voice_generation,'
+
+Append-File "src-tauri\src\chat.rs" @'
+
+#[derive(Default)]
+pub struct VoiceGenerationState(Mutex<Option<(u64, CancellationToken)>>);
+
+static NEXT_VOICE_GENERATION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[tauri::command]
+pub async fn generate_voice_preview(
+    model_id: String,
+    voice: String,
+    text: String,
+    speed: f64,
+    state: State<'_, VoiceGenerationState>,
+) -> Result<String, String> {
+    let generation_id = NEXT_VOICE_GENERATION_ID.fetch_add(1, Ordering::Relaxed);
+    let cancel = CancellationToken::new();
+
+    {
+        let mut active = state.0.lock().unwrap();
+        if let Some((_, previous)) = active.take() {
+            previous.cancel();
+        }
+        *active = Some((generation_id, cancel.clone()));
+    }
+
+    let result = tokio::select! {
+        _ = cancel.cancelled() => Err("Speech generation was cancelled.".to_string()),
+        result = generate_voice_preview_inner(model_id, voice, text, speed) => result,
+    };
+
+    {
+        let mut active = state.0.lock().unwrap();
+        if active.as_ref().map(|(id, _)| *id) == Some(generation_id) {
+            *active = None;
+        }
+    }
+
+    result
+}
+
+#[tauri::command]
+pub fn cancel_voice_generation(state: State<'_, VoiceGenerationState>) {
+    if let Some((_, token)) = state.0.lock().unwrap().as_ref() {
+        token.cancel();
+    }
+}
+'@
+
+Append-File "src\chat.js" @'
+
+let pendingReplyTypingStart = null;
+const pendingMuteResolvers = new Set();
+
+async function animateReplyText(message, bubbleRef, audioDurationSeconds = 0) {
+  const text = String(message.content || "");
+  const characters = Array.from(text);
+  const startedAt = performance.now();
+  const totalMs = audioDurationSeconds > 0
+    ? Math.max(700, audioDurationSeconds * 1000)
+    : Math.max(700, characters.length * 20);
+
+  bubbleRef.body.textContent = "";
+  $("thinking-banner").hidden = true;
+
+  for (let i = 0; i < characters.length; i++) {
+    const wasNear = nearBottom();
+    bubbleRef.body.textContent += characters[i];
+    scrollIfFollowing(wasNear);
+
+    const targetTime = startedAt + totalMs * (i + 1) / characters.length;
+    const delay = Math.max(0, targetTime - performance.now());
+    if (delay > 0) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+
+  finishBubble(bubbleRef, message);
+}
+
+async function presentLiveReply(message, bubbleRef) {
+  stopLiveSpeech();
+  const generation = liveSpeechGeneration;
+
+  if (!$("voice-replies-enabled").checked) {
+    $("live-voice-status").hidden = true;
+    await animateReplyText(message, bubbleRef);
+    return;
+  }
+
+  $("thinking-label").textContent = "Preparing Ember's voice";
+  $("thinking-banner").hidden = false;
+  $("live-voice-status").hidden = false;
+  $("live-voice-status").textContent = "Generating speech with the selected voice…";
+
+  let resolveMute;
+  const mutedPromise = new Promise(resolve => {
+    resolveMute = () => resolve(null);
+    pendingMuteResolvers.add(resolveMute);
+  });
+
+  let audioDataUrl;
+  try {
+    audioDataUrl = await Promise.race([
+      invoke("generate_voice_preview", {
+        modelId: $("voice-model").value,
+        voice: $("voice-id").value,
+        text: String(message.content || "").trim(),
+        speed: Number($("voice-speed").value)
+      }),
+      mutedPromise
+    ]);
+  } catch (error) {
+    if (generation === liveSpeechGeneration && $("voice-replies-enabled").checked) {
+      $("live-voice-status").textContent =
+        `Voice unavailable; showing the text reply. ${String(error?.message ?? error)}`;
+    }
+    await animateReplyText(message, bubbleRef);
+    return;
+  } finally {
+    if (resolveMute) pendingMuteResolvers.delete(resolveMute);
+  }
+
+  if (!audioDataUrl || generation !== liveSpeechGeneration ||
+      !$("voice-replies-enabled").checked) {
+    $("live-voice-status").hidden = true;
+    await animateReplyText(message, bubbleRef);
+    return;
+  }
+
+  try {
+    const comma = audioDataUrl.indexOf(",");
+    if (comma < 0) throw new Error("The speech response was not a valid audio file.");
+
+    const mimeType = audioDataUrl.slice(5, comma).split(";")[0] || "audio/wav";
+    const binary = atob(audioDataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+    const blob = new Blob([bytes], { type: mimeType });
+    if (!blob.size) throw new Error("The speech model returned an empty audio file.");
+
+    liveSpeechObjectUrl = URL.createObjectURL(blob);
+    const audio = $("voice-reply-audio");
+    audio.src = liveSpeechObjectUrl;
+    audio.volume = Number($("voice-volume").value) / 100;
+    audio.hidden = false;
+    audio.load();
+
+    $("voice-stop-reply").hidden = false;
+    $("live-voice-status").textContent = "Ember is speaking.";
+
+    await new Promise(resolve => {
+      let started = false;
+
+      const startTyping = () => {
+        if (started) return;
+        started = true;
+        audio.removeEventListener("playing", startTyping);
+        if (pendingReplyTypingStart === startTyping) {
+          pendingReplyTypingStart = null;
+        }
+
+        const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+        $("thinking-banner").hidden = true;
+        animateReplyText(message, bubbleRef, duration).then(resolve, resolve);
+      };
+
+      pendingReplyTypingStart = startTyping;
+      audio.addEventListener("playing", startTyping, { once: true });
+
+      try {
+        const playback = audio.play();
+        if (playback && typeof playback.then === "function") {
+          playback.then(startTyping).catch(() => {
+            $("live-voice-status").textContent =
+              "Audio is ready; text is appearing while you can use the player controls.";
+            startTyping();
+          });
+        }
+      } catch {
+        $("live-voice-status").textContent =
+          "Audio is ready; text is appearing while you can use the player controls.";
+        startTyping();
+      }
+    });
+  } catch (error) {
+    $("live-voice-status").textContent =
+      `Voice unavailable; showing the text reply. ${String(error?.message ?? error)}`;
+    await animateReplyText(message, bubbleRef);
+  }
+}
+
+function initializeMuteToggle() {
+  const button = $("mute-toggle");
+  const enabledSetting = $("voice-replies-enabled");
+
+  const updateButton = () => {
+    const muted = !enabledSetting.checked;
+    button.setAttribute("aria-pressed", String(muted));
+    button.classList.toggle("muted", muted);
+    button.title = muted ? "Speech is muted" : "Mute Ember's speech";
+  };
+
+  button.addEventListener("click", () => {
+    enabledSetting.checked = !enabledSetting.checked;
+    const muted = !enabledSetting.checked;
+
+    try {
+      localStorage.setItem(VOICE_REPLIES_ENABLED_KEY, String(enabledSetting.checked));
+    } catch {}
+
+    updateButton();
+
+    if (muted) {
+      for (const resolve of Array.from(pendingMuteResolvers)) resolve(null);
+      stopLiveSpeech();
+    }
+  });
+
+  updateButton();
+}
+
+initializeMuteToggle();
+'@
+
+# Correct the literal backtick-n inserted into the Tauri handler list.
+$badHandlerLine = @'
+            chat::generate_voice_preview,`n            chat::cancel_voice_generation,
+'@
+$goodHandlerLines = @'
+            chat::generate_voice_preview,
+            chat::cancel_voice_generation,
+'@
+Replace-Text "src-tauri\src\lib.rs" $badHandlerLine $goodHandlerLines
+
 Write-Host "Seraphina and live voice replies configured."
 
 Write-Host "App-wide speech volume, ElevenLabs v4, and corner layout generated."
