@@ -39,8 +39,6 @@ jobs:
           cargo add futures-util@0.3
           cargo add tokio@1 --features macros,time
           cargo add tokio-util@0.7 --features rt
-          cargo add reqwest@0.12 --features stream
-          cargo tree -e features -i reqwest
 
       - name: Build app
         working-directory: companion
