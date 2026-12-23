@@ -964,6 +964,68 @@ $goodHandlerLines = @'
 '@
 Replace-Text "src-tauri\src\lib.rs" $badHandlerLine $goodHandlerLines
 
+$oldElevenLabsHelperSignature = @'
+    voice: &str,
+    text: &str,
+    speed: f64,
+) -> Result<(Vec<u8>, String), String> {
+'@
+$newElevenLabsHelperSignature = @'
+    voice: &str,
+    text: &str,
+    _speed: f64,
+) -> Result<(Vec<u8>, String), String> {
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldElevenLabsHelperSignature $newElevenLabsHelperSignature
+
+$oldElevenLabsQueuePayload = @'
+            "prompt": text,
+            "voice": voice,
+            "speed": speed
+'@
+$newElevenLabsQueuePayload = @'
+            "prompt": text,
+            "voice": voice
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldElevenLabsQueuePayload $newElevenLabsQueuePayload
+
+$oldElevenLabsQueueError = @'
+    if !queue_status.is_success() {
+        return Err(format!("ElevenLabs audition failed (HTTP {}).", queue_status));
+    }
+'@
+$newElevenLabsQueueError = @'
+    if !queue_status.is_success() {
+        let error_body = queue_response.text().await.unwrap_or_default();
+        return Err(format!(
+            "ElevenLabs audition failed (HTTP {queue_status}): {error_body}"
+        ));
+    }
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldElevenLabsQueueError $newElevenLabsQueueError
+
+# ElevenLabs v4 has no server-side speed parameter; apply the slider
+# to playback for ElevenLabs only, without double-speeding other models.
+$oldAuditionVolumeLine = @'
+      audio.volume = Number($("voice-volume").value) / 100;
+'@
+$newAuditionVolumeLine = @'
+      audio.volume = Number($("voice-volume").value) / 100;
+      audio.playbackRate = $("voice-model").value === "elevenlabs-tts-v4"
+        ? Number($("voice-speed").value)
+        : 1;
+'@
+Replace-Text "src\chat.js" $oldAuditionVolumeLine $newAuditionVolumeLine
+
+$oldLiveVolumeLine = @'
+      audio.volume = volume;
+'@
+$newLiveVolumeLine = @'
+      audio.volume = volume;
+      audio.playbackRate = modelId === "elevenlabs-tts-v4" ? speed : 1;
+'@
+Replace-Text "src\chat.js" $oldLiveVolumeLine $newLiveVolumeLine
+
 Write-Host "Seraphina and live voice replies configured."
 
 Write-Host "App-wide speech volume, ElevenLabs v4, and corner layout generated."
