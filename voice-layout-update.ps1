@@ -954,6 +954,30 @@ function initializeMuteToggle() {
 initializeMuteToggle();
 '@
 
+$oldThinkingLabel = @'
+  $("thinking-label").textContent = "Preparing Ember's voice";
+'@
+$newThinkingLabel = @'
+  $("thinking-label").textContent = "Ember is thinking...";
+'@
+Replace-Text "src\chat.js" $oldThinkingLabel $newThinkingLabel
+
+$oldTypingStart = @'
+  bubbleRef.body.textContent = "";
+  $("thinking-banner").hidden = true;
+'@
+$newTypingStart = @'
+  bubbleRef.body.textContent = "";
+  bubbleRef.outer.classList.remove("pending");
+  $("thinking-banner").hidden = true;
+'@
+Replace-Text "src\chat.js" $oldTypingStart $newTypingStart
+
+Append-File "src\chat.css" @'
+
+.message.assistant.pending { display: none !important; }
+'@
+
 # Correct the literal backtick-n inserted into the Tauri handler list.
 $badHandlerLine = @'
             chat::generate_voice_preview,`n            chat::cancel_voice_generation,
@@ -1066,186 +1090,6 @@ Append-File "src\chat.js" @'
 await listen("tray-toggle-mute", () => {
   $("mute-toggle").click();
 });
-'@
-
-# --- Chat redesign: Discord-inspired colors, Pin, and window opacity ---
-
-# Add the Pin button beside the existing Mute button.
-$oldMuteButton = @'
-        <button id="mute-toggle" class="secondary" type="button" aria-pressed="false">Mute</button>
-'@
-$newMuteButton = @'
-        <button id="mute-toggle" class="secondary" type="button" aria-pressed="false">Mute</button>
-        <button id="pin-window" class="secondary" type="button" aria-pressed="false" title="Keep chat above other windows">Pin</button>
-'@
-Replace-Text "src\chat.html" $oldMuteButton $newMuteButton
-
-# Add the opacity slider to the existing Settings section.
-$oldUsageLine = @'
-      <small id="usage">Approximate API use this chat: $0.00000</small>
-'@
-$newUsageLine = @'
-      <div class="settings-row window-opacity-row">
-        <label for="window-opacity">Window opacity <output id="window-opacity-value">100%</output></label>
-        <input id="window-opacity" type="range" min="20" max="100" step="5" value="100" />
-      </div>
-      <small>The whole chat window fades together; Ember's avatar is unaffected.</small>
-      <small id="usage">Approximate API use this chat: $0.00000</small>
-'@
-Replace-Text "src\chat.html" $oldUsageLine $newUsageLine
-
-# Make the chat webview transparent so the whole chat page can fade.
-$oldChatWindowSize = @'
-        .inner_size(420.0, 620.0)
-'@
-$newChatWindowSize = @'
-        .inner_size(420.0, 620.0)
-        .decorations(false)
-        .transparent(true)
-'@
-Replace-Text "src-tauri\src\chat.rs" $oldChatWindowSize $newChatWindowSize
-
-# Permit the Pin button to change this window's always-on-top setting.
-Replace-Text "src-tauri\capabilities\default.json" `
-  '"core:window:allow-start-dragging"' `
-  '"core:window:allow-start-dragging", "core:window:allow-set-always-on-top"'
-
-# Use the Tauri API for the chat window's Pin button.
-Replace-Text "src\chat.js" `
-  'const { listen } = window.__TAURI__.event;' `
-  @'
-const { listen } = window.__TAURI__.event;
-const { getCurrentWindow } = window.__TAURI__.window;
-'@
-
-Append-File "src\chat.css" @'
-
-/* Discord-inspired dark chat palette */
-:root {
-  color-scheme: dark;
-  --bg: #313338;
-  --surface: #2b2d31;
-  --surface-2: #383a40;
-  --text: #f2f3f5;
-  --muted: #b5bac1;
-  --accent: #5865f2;
-}
-html { background: transparent; }
-header {
-  background: #1e1f22;
-  border-bottom-color: #232428;
-}
-#settings {
-  background: #2b2d31;
-  border-bottom-color: #232428;
-}
-select, input, textarea {
-  background: #1e1f22;
-  border-color: #3f4147;
-}
-button {
-  background: #5865f2;
-  transition: background-color .15s ease, border-color .15s ease;
-}
-button:hover { background: #4752c4; }
-button.secondary {
-  background: #383a40;
-  border: 1px solid #45474e;
-  color: #dbdee1;
-}
-button.secondary:hover { background: #45474e; }
-button.secondary.is-pinned {
-  background: #4752c4;
-  border-color: #7983ff;
-  color: #fff;
-}
-.message.user { background: #5865f2; }
-.message.assistant { background: #2b2d31; }
-#message-input:focus, select:focus, input:focus, textarea:focus {
-  outline: 2px solid rgba(88, 101, 242, .65);
-  outline-offset: 1px;
-}
-.window-opacity-row { align-items: center; }
-#window-opacity { width: 100%; }
-#window-opacity-value { float: right; color: #b5bac1; }
-'@
-
-Append-File "src\chat.js" @'
-
-const CHAT_PIN_STORAGE_KEY = "companion.chatPinned";
-const CHAT_OPACITY_STORAGE_KEY = "companion.chatOpacity";
-
-async function initializeChatWindowControls() {
-  const chatWindow = getCurrentWindow();
-  const pinButton = $("pin-window");
-
-  let pinned = false;
-  try {
-    pinned = localStorage.getItem(CHAT_PIN_STORAGE_KEY) === "true";
-  } catch {}
-
-  const updatePinButton = () => {
-    pinButton.textContent = pinned ? "Pinned" : "Pin";
-    pinButton.setAttribute("aria-pressed", String(pinned));
-    pinButton.classList.toggle("is-pinned", pinned);
-    pinButton.title = pinned
-      ? "Unpin chat from above other windows"
-      : "Keep chat above other windows";
-  };
-
-  try {
-    await chatWindow.setAlwaysOnTop(pinned);
-    updatePinButton();
-  } catch (error) {
-    showError(error);
-  }
-
-  pinButton.addEventListener("click", async () => {
-    const nextPinned = !pinned;
-    try {
-      await chatWindow.setAlwaysOnTop(nextPinned);
-      pinned = nextPinned;
-      try {
-        localStorage.setItem(CHAT_PIN_STORAGE_KEY, String(pinned));
-      } catch {}
-      updatePinButton();
-    } catch (error) {
-      showError(error);
-    }
-  });
-
-  const opacitySlider = $("window-opacity");
-  const opacityValue = $("window-opacity-value");
-
-  let savedOpacity = 100;
-  try {
-    const stored = Number(localStorage.getItem(CHAT_OPACITY_STORAGE_KEY));
-    if (Number.isFinite(stored) && stored >= 20 && stored <= 100) {
-      savedOpacity = stored;
-    }
-  } catch {}
-
-  const applyOpacity = () => {
-    const parsed = Number(opacitySlider.value);
-    const opacity = Number.isFinite(parsed)
-      ? Math.max(20, Math.min(100, parsed))
-      : 100;
-
-    opacitySlider.value = String(opacity);
-    opacityValue.textContent = `${opacity}%`;
-    document.documentElement.style.opacity = String(opacity / 100);
-
-    try {
-      localStorage.setItem(CHAT_OPACITY_STORAGE_KEY, String(opacity));
-    } catch {}
-  };
-
-  opacitySlider.value = String(savedOpacity);
-  applyOpacity();
-  opacitySlider.addEventListener("input", applyOpacity);
-}
-
-await initializeChatWindowControls();
 '@
 
 # --- Chat window redesign: frameless shell, Settings gear, Pin, opacity ---
