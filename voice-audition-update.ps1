@@ -487,5 +487,6 @@ function initializeVoiceAudition() {
 }
 
 initializeVoiceAudition();
+'@
 
 Write-Host "Voice audition panel generated."
