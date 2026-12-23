@@ -27,6 +27,7 @@ jobs:
           ../vision-update.ps1
           ../screen-settings-update.ps1
           ../voice-audition-update.ps1
+          ../voice-diagnostics-update.ps1
 
       - name: Install packages
         working-directory: companion
