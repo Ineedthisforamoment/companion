@@ -40,28 +40,14 @@ Replace-Text "src-tauri\src\lib.rs" $handlerOld $handlerNew
 Replace-Text "src-tauri\src\lib.rs" "            chat::create(app.handle())?;" "            chat::create(app.handle())?;`n            screen::start(app.handle());"
 
 # Fix the message-list bug that caused the API-key save error.
-$oldRender = @'
-function renderMessages(messages) {
-  const wasNear = nearBottom();
-  $("messages").replaceChildren();
-  $("empty-state").hidden = messages.length > 0;
-  for (const message of messages) makeBubble(message);
-  scrollIfFollowing(wasNear);
-}
-'@
-$newRender = @'
-function renderMessages(messages) {
-  const wasNear = nearBottom();
+# Keep the empty-state element in the chat list during refresh.
+Replace-Text "src\chat.js" '  $("messages").replaceChildren();' @'
   const list = $("messages");
   const emptyState = $("empty-state");
   list.replaceChildren();
   list.append(emptyState);
-  emptyState.hidden = messages.length > 0;
-  for (const message of messages) makeBubble(message);
-  scrollIfFollowing(wasNear);
-}
 '@
-Replace-Text "src\chat.js" $oldRender $newRender
+Replace-Text "src\chat.js" '  $("empty-state").hidden = messages.length > 0;' '  emptyState.hidden = messages.length > 0;'
 
 # Add the Observe button to the chat header.
 $oldButton = @'
