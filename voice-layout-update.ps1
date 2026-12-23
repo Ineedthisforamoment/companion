@@ -30,24 +30,21 @@ function Append-File($path, $text) {
 $configPath = Join-Path $PWD.Path "src-tauri\tauri.conf.json"
 $configText = [IO.File]::ReadAllText($configPath)
 
-$oldCsp = @'
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
-'@
+$oldFragment = "img-src 'self' data:; style-src 'self' 'unsafe-inline';"
+$newFragment = "img-src 'self' data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline';"
 
-$newCsp = @'
-      "csp": "default-src 'self'; img-src 'self' data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
-'@
+if (-not $configText.Contains("media-src 'self' blob: data:")) {
+  if (-not $configText.Contains($oldFragment)) {
+    throw "Could not find the CSP image/style fragment in src-tauri\tauri.conf.json."
+  }
 
-if ($configText.Contains($oldCsp)) {
+  $configText = $configText.Replace($oldFragment, $newFragment)
   [IO.File]::WriteAllText(
     $configPath,
-    $configText.Replace($oldCsp, $newCsp),
+    $configText,
     (New-Object Text.UTF8Encoding($false))
   )
-} elseif (-not $configText.Contains("media-src 'self' blob: data:")) {
-  throw "Could not find the expected CSP line in src-tauri\tauri.conf.json."
 }
-
 # Add a persistent app-wide speech volume slider to the voice audition panel.
 $oldSpeedBlock = @'
       <label for="voice-speed">Speaking speed <output id="voice-speed-value">1.00×</output></label>
