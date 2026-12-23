@@ -1095,16 +1095,15 @@ $newUsageLine = @'
 Replace-Text "src\chat.html" $oldUsageLine $newUsageLine
 
 # Make the chat webview transparent so the whole chat page can fade.
-$oldChatWindowSettings = @'
-        .min_inner_size(320.0, 400.0)
-        .visible(false)
+$oldChatWindowSize = @'
+        .inner_size(420.0, 620.0)
 '@
-$newChatWindowSettings = @'
-        .min_inner_size(320.0, 400.0)
+$newChatWindowSize = @'
+        .inner_size(420.0, 620.0)
+        .decorations(false)
         .transparent(true)
-        .visible(false)
 '@
-Replace-Text "src-tauri\src\chat.rs" $oldChatWindowSettings $newChatWindowSettings
+Replace-Text "src-tauri\src\chat.rs" $oldChatWindowSize $newChatWindowSize
 
 # Permit the Pin button to change this window's always-on-top setting.
 Replace-Text "src-tauri\capabilities\default.json" `
