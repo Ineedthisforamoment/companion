@@ -26,7 +26,7 @@ function Append-File($path, $text) {
   )
 }
 
-# Allow the Tauri WebView to play the Blob audio created for previews.
+# Allow the Tauri WebView to play audio from the preview Blob URL.
 $configPath = Join-Path $PWD.Path "src-tauri\tauri.conf.json"
 $configObject = Get-Content -Raw -Path $configPath | ConvertFrom-Json
 
@@ -76,7 +76,49 @@ $configObject.app.security.csp = $directives -join "; "
   ($configObject | ConvertTo-Json -Depth 100),
   (New-Object Text.UTF8Encoding($false))
 )
-# Add a persistent app-wide speech volume slider to the voice audition panel.
+
+# Replace ElevenLabs Turbo with the regular, higher-quality ElevenLabs v4.
+# Keep the model's saved voice selection when upgrading from Turbo.
+foreach ($path in @("src\chat.html", "src\chat.js", "src-tauri\src\chat.rs")) {
+  $full = Join-Path $PWD.Path $path
+  $text = [IO.File]::ReadAllText($full).Replace("`r`n", "`n")
+  $oldModelId = "elevenlabs-tts-v4-turbo"
+  $newModelId = "elevenlabs-tts-v4"
+
+  if (-not $text.Contains($oldModelId)) {
+    throw "Expected ElevenLabs Turbo model ID not found in ${path}."
+  }
+
+  [IO.File]::WriteAllText(
+    $full,
+    $text.Replace($oldModelId, $newModelId),
+    (New-Object Text.UTF8Encoding($false))
+  )
+}
+
+Replace-Text "src\chat.html" `
+  'ElevenLabs TTS v4 Turbo — Anonymized · high quality' `
+  'ElevenLabs TTS v4 — Anonymized · high quality · $92/M characters'
+
+$oldSavedModelCheck = @'
+  if (VOICE_CATALOG[savedModel]) {
+    $("voice-model").value = savedModel;
+  }
+'@
+
+$newSavedModelCheck = @'
+  if (savedModel === "elevenlabs-tts-v4-turbo") {
+    savedModel = "elevenlabs-tts-v4";
+  }
+
+  if (VOICE_CATALOG[savedModel]) {
+    $("voice-model").value = savedModel;
+  }
+'@
+
+Replace-Text "src\chat.js" $oldSavedModelCheck $newSavedModelCheck
+
+# Add a persistent app-wide speech-volume control.
 $oldSpeedBlock = @'
       <label for="voice-speed">Speaking speed <output id="voice-speed-value">1.00×</output></label>
       <input id="voice-speed" type="range" min="0.85" max="1.15" step="0.05" value="1.00" />
@@ -102,7 +144,6 @@ Append-File "src\chat.css" @'
 #voice-volume-value { float: right; color: #c0aca0; }
 '@
 
-# Save the volume preference alongside the other voice settings.
 Replace-Text "src\chat.js" `
   'const VOICE_SPEED_STORAGE_KEY = "companion.voiceSpeed";' `
   @'
@@ -175,7 +216,7 @@ Replace-Text "src\chat.js" `
       audio.volume = Number($("voice-volume").value) / 100;
 '@
 
-# Position the chat window to the left of the bottom-right companion.
+# Position Ember on the left and the chat window on the right, as one group.
 Replace-Text "src-tauri\src\chat.rs" @'
 use tauri::{
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -204,10 +245,11 @@ fn position_chat_beside_companion(app: &AppHandle, chat: &tauri::WebviewWindow) 
         return;
     };
 
-    let monitor = chat
+    let monitor = main
         .current_monitor()
         .ok()
         .flatten()
+        .or_else(|| chat.current_monitor().ok().flatten())
         .or_else(|| app.primary_monitor().ok().flatten());
 
     let Some(monitor) = monitor else {
@@ -216,21 +258,18 @@ fn position_chat_beside_companion(app: &AppHandle, chat: &tauri::WebviewWindow) 
 
     let monitor_position = monitor.position();
     let monitor_size = monitor.size();
+    let gap = 14;
+    let margin = 24;
+    let group_width = main_size.width as i32 + gap + chat_size.width as i32;
+    let monitor_right = monitor_position.x + monitor_size.width as i32;
 
-    let min_x = monitor_position.x;
-    let min_y = monitor_position.y;
-    let max_x = (monitor_position.x + monitor_size.width as i32 - chat_size.width as i32)
-        .max(min_x);
-    let max_y = (monitor_position.y + monitor_size.height as i32 - chat_size.height as i32)
-        .max(min_y);
+    let main_x = (monitor_right - margin - group_width).max(monitor_position.x);
+    let chat_x = main_x + main_size.width as i32 + gap;
+    let bottom = main_position.y + main_size.height as i32;
+    let chat_y = (bottom - chat_size.height as i32).max(monitor_position.y);
 
-    let desired_x = main_position.x - chat_size.width as i32 - 14;
-    let desired_y = main_position.y + main_size.height as i32 - chat_size.height as i32;
-
-    let _ = chat.set_position(PhysicalPosition::new(
-        desired_x.clamp(min_x, max_x),
-        desired_y.clamp(min_y, max_y),
-    ));
+    let _ = main.set_position(PhysicalPosition::new(main_x, main_position.y));
+    let _ = chat.set_position(PhysicalPosition::new(chat_x, chat_y));
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -238,24 +277,4 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
 Replace-Text "src-tauri\src\chat.rs" $oldCreateMarker $newCreateMarker
 
-$oldCreateTail = @'
-    });
-    Ok(())
-}
-
-pub fn open(app: &AppHandle) {
-'@
-
-$newCreateTail = @'
-    });
-    position_chat_beside_companion(app, &window);
-    open(app);
-    Ok(())
-}
-
-pub fn open(app: &AppHandle) {
-'@
-
-Replace-Text "src-tauri\src\chat.rs" $oldCreateTail $newCreateTail
-
-Write-Host "App-wide speech volume and startup chat positioning generated."
+Write-Host "App-wide speech volume, ElevenLabs v4, and corner layout generated."
