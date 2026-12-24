@@ -3398,20 +3398,9 @@ $oldMemoryHistory = @'
 $newMemoryHistory = @'
     let history = load_history(&app, &info.character)?;
 
-    // Include the current question and two recent user turns so short
-    // follow-ups can still retrieve the right memory.
-    let mut memory_query = text.clone();
-    for recent_user_message in history
-        .iter()
-        .rev()
-        .filter(|message| message.role == "user")
-        .take(2)
-    {
-        memory_query.push('\n');
-        let recent_text: String =
-            recent_user_message.content.chars().take(500).collect();
-        memory_query.push_str(&recent_text);
-    }
+    // Search the current question alone. Recent conversation is already
+    // included below as chat context and shouldn't dilute memory matches.
+    let memory_query = text.clone();
 
     // A retrieval/database problem must not stop Ember from answering.
     let retrieved_memory_context =
