@@ -3935,5 +3935,6 @@ document.getElementById("memory-open").addEventListener("click", openMemoryPanel
 document.getElementById("memory-close").addEventListener("click", () => {
   document.getElementById("memory-dialog").close();
 });
+'@
 
 Write-Host "Read-only memory panel and local diagnostics generated."
