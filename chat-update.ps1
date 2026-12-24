@@ -87,6 +87,8 @@ const MODEL_LIST: &[(&str, &str, f64, f64)] = &[
     ("z-ai-glm-5-3-flash", "GLM 5.3 Flash", 0.15, 0.50),
     ("deepseek-v4-1-flash-1214", "DeepSeek V4.1 Flash", 0.15, 0.60),
     ("venice-uncensored-1-2", "Venice Uncensored 1.2", 0.10, 0.45),
+    ("grok-4-7", "Grok 4.7", 2.27, 6.80),
+    ("obliteratus-kimi-k3-1-pro", "Obliteratus Kimi K3.1 Pro", 1.00, 5.00),
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
