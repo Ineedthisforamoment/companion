@@ -55,6 +55,10 @@ jobs:
       - name: Run Rust tests
         working-directory: companion/src-tauri
         run: cargo test
+
+      - name: Run Rust tests
+        working-directory: companion/src-tauri
+        run: cargo test
       
       - name: Build app
         working-directory: companion
