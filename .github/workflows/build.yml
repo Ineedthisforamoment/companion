@@ -50,7 +50,12 @@ jobs:
           cargo add xcap@0.11.0
           cargo add image@0.25 --no-default-features --features png
           cargo add base64@0.22
+          cargo add rusqlite --features bundled
 
+      - name: Run Rust tests
+        working-directory: companion/src-tauri
+        run: cargo test
+      
       - name: Build app
         working-directory: companion
         run: npx tauri build --no-bundle
