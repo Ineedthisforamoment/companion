@@ -2476,7 +2476,6 @@ mod extraction_contract_tests {
                 "title": "A fact",
                 "content": "Some content",
                 "importance": 0.7,
-                "confidence": 0.8,
                 "source": "stated",
                 "protected": false
             }]
