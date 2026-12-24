@@ -3927,3 +3927,370 @@ document.getElementById("memory-close").addEventListener("click", () => {
 '@
 
 Write-Host "Read-only memory panel and local diagnostics generated."
+
+# --- Ember prompt editor: per-character, independently lockable modules ---
+
+# Pass the two editable prompt modules to Rust with each chat request.
+$oldPromptSendSignature = @'
+    request_id: String,
+    voice_mode: bool,
+    app: AppHandle,
+'@
+$newPromptSendSignature = @'
+    request_id: String,
+    voice_mode: bool,
+    persona_prompt: String,
+    speech_patterns_prompt: String,
+    app: AppHandle,
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldPromptSendSignature $newPromptSendSignature
+
+Replace-Text "src-tauri\src\chat.rs" `
+  'let mut system_content = system_prompt(&app, &info);' `
+  'let mut system_content = system_prompt(&app, &info, &persona_prompt, &speech_patterns_prompt);'
+
+# Use the edited personality and speech text as separate prompt sections.
+$oldPromptSystemFunction = @'
+fn system_prompt(app: &AppHandle, info: &StageInfo) -> String {
+    let art = app.state::<ArtFolder>();
+    let persona = inside(&art.0, &info.character)
+        .ok()
+        .and_then(|dir| fs::read_to_string(dir.join("persona.txt")).ok())
+        .map(|s| s.trim_start_matches('\u{feff}').trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!(
+            "You are {}, a warm, witty desktop companion.", info.character
+        ));
+
+    format!(
+        "{persona}\n\nStay in character. Keep replies casual and concise. \
+         You cannot see the user's screen yet, so never pretend that you can. \
+         Start every reply with one emotion tag in square brackets, choosing only from: {}.",
+        info.emotions.join(", ")
+    )
+}
+'@
+
+$newPromptSystemFunction = @'
+fn system_prompt(
+    app: &AppHandle,
+    info: &StageInfo,
+    persona_override: &str,
+    speech_patterns: &str,
+) -> String {
+    let art = app.state::<ArtFolder>();
+
+    let fallback_persona = inside(&art.0, &info.character)
+        .ok()
+        .and_then(|dir| fs::read_to_string(dir.join("persona.txt")).ok())
+        .map(|text| text.trim_start_matches('\u{feff}').trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| format!(
+            "You are {}, a warm, witty desktop companion.",
+            info.character
+        ));
+
+    // Do not trim or rewrite either user-provided prompt.
+    let persona = if persona_override.is_empty() {
+        fallback_persona
+    } else {
+        persona_override.to_string()
+    };
+
+    let mut prompt = persona;
+
+    if !speech_patterns.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(speech_patterns);
+    }
+
+    prompt.push_str(&format!(
+        "\n\nYou cannot see the user's screen yet, so never pretend that you can. \
+         Start every reply with one emotion tag in square brackets, choosing only from: {}.",
+        info.emotions.join(", ")
+    ));
+
+    prompt
+}
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldPromptSystemFunction $newPromptSystemFunction
+
+# Add the two prompt modules to the frontend's send_message call.
+$oldPromptSendCall = @'
+  const result = await invoke("send_message", { text: draft, requestId: thisRequest, voiceMode: $("voice-replies-enabled").checked });
+'@
+$newPromptSendCall = @'
+  const promptProfile = getCharacterPromptProfile($("character-name").textContent.trim());
+  const result = await invoke("send_message", {
+    text: draft,
+    requestId: thisRequest,
+    voiceMode: $("voice-replies-enabled").checked,
+    personaPrompt: promptProfile.personalityPrompt,
+    speechPatternsPrompt: promptProfile.speechPatternsPrompt
+  });
+'@
+Replace-Text "src\chat.js" $oldPromptSendCall $newPromptSendCall
+
+# Rename the existing Settings button; it now opens the in-app editor.
+Replace-Text "src\chat.html" `
+  '<button id="edit-persona" class="secondary" type="button">Edit personality</button>' `
+  '<button id="edit-persona" class="secondary" type="button">Personality &amp; speech</button>'
+
+# Add the editor dialog before the page's closing body tag.
+$oldPromptBodyEnd = @'
+  </body>
+'@
+$newPromptBodyEnd = @'
+    <dialog id="persona-prompt-dialog" class="persona-prompt-dialog">
+      <div class="persona-prompt-header">
+        <div>
+          <h2>Personality &amp; speech</h2>
+          <p id="persona-prompt-character"></p>
+        </div>
+        <button id="persona-prompt-close" class="secondary" type="button">Close</button>
+      </div>
+
+      <p id="persona-prompt-status" aria-live="polite">
+        Prompts are stored locally and separately for each character.
+      </p>
+
+      <section class="persona-prompt-section">
+        <div class="persona-prompt-title-row">
+          <h3>Personality prompt</h3>
+          <button id="personality-lock" class="secondary" type="button"
+                  aria-pressed="false">Lock</button>
+        </div>
+        <textarea id="personality-prompt-text" rows="12"
+                  aria-label="Personality prompt"></textarea>
+      </section>
+
+      <section class="persona-prompt-section">
+        <div class="persona-prompt-title-row">
+          <h3>Speech patterns</h3>
+          <button id="speech-patterns-lock" class="secondary" type="button"
+                  aria-pressed="false">Lock</button>
+        </div>
+        <textarea id="speech-patterns-prompt-text" rows="12"
+                  aria-label="Speech patterns prompt"></textarea>
+      </section>
+
+      <div class="persona-prompt-actions">
+        <button id="persona-prompt-save" type="button">Save unlocked prompts</button>
+      </div>
+    </dialog>
+  </body>
+'@
+Replace-Text "src\chat.html" $oldPromptBodyEnd $newPromptBodyEnd
+
+Append-File "src\chat.css" @'
+
+#persona-prompt-dialog {
+  width: min(700px, calc(100vw - 24px));
+  max-height: 84vh;
+  overflow-y: auto;
+  padding: 18px;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 16px;
+  background: rgba(35,30,29,.98);
+  color: #f2f3f5;
+  box-shadow: 0 12px 36px rgba(0,0,0,.55);
+}
+#persona-prompt-dialog::backdrop {
+  background: rgba(0,0,0,.58);
+  backdrop-filter: blur(3px);
+}
+.persona-prompt-header,
+.persona-prompt-title-row,
+.persona-prompt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.persona-prompt-section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255,255,255,.12);
+}
+.persona-prompt-title-row h3 { margin: 0; }
+#personality-prompt-text,
+#speech-patterns-prompt-text {
+  display: block;
+  width: 100%;
+  min-height: 170px;
+  margin-top: 8px;
+  resize: vertical;
+  white-space: pre-wrap;
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
+}
+#personality-prompt-text[readonly],
+#speech-patterns-prompt-text[readonly] {
+  opacity: .78;
+  cursor: default;
+}
+.persona-prompt-actions { justify-content: flex-end; margin-top: 14px; }
+'@
+
+Append-File "src\chat.js" @'
+
+const CHARACTER_PROMPTS_STORAGE_KEY = "companion.characterPrompts.v1";
+let activePromptEditorCharacter = "";
+
+function getCharacterPromptProfile(characterId) {
+  try {
+    const allProfiles = JSON.parse(
+      localStorage.getItem(CHARACTER_PROMPTS_STORAGE_KEY) || "{}"
+    );
+    const stored = allProfiles[characterId] || {};
+    return {
+      personalityPrompt: stored.personalityPrompt || "",
+      speechPatternsPrompt: stored.speechPatternsPrompt || "",
+      personalityLocked: stored.personalityLocked === true,
+      speechPatternsLocked: stored.speechPatternsLocked === true
+    };
+  } catch {
+    return {
+      personalityPrompt: "",
+      speechPatternsPrompt: "",
+      personalityLocked: false,
+      speechPatternsLocked: false
+    };
+  }
+}
+
+function saveCharacterPromptProfile(characterId, profile) {
+  const allProfiles = JSON.parse(
+    localStorage.getItem(CHARACTER_PROMPTS_STORAGE_KEY) || "{}"
+  );
+  allProfiles[characterId] = profile;
+  localStorage.setItem(
+    CHARACTER_PROMPTS_STORAGE_KEY,
+    JSON.stringify(allProfiles)
+  );
+}
+
+function renderPersonaPromptEditor(profile) {
+  const personalityField = $("personality-prompt-text");
+  const speechField = $("speech-patterns-prompt-text");
+
+  personalityField.value = profile.personalityPrompt;
+  speechField.value = profile.speechPatternsPrompt;
+  personalityField.readOnly = profile.personalityLocked;
+  speechField.readOnly = profile.speechPatternsLocked;
+
+  $("personality-lock").textContent =
+    profile.personalityLocked ? "Unlock" : "Lock";
+  $("personality-lock").setAttribute(
+    "aria-pressed", String(profile.personalityLocked)
+  );
+
+  $("speech-patterns-lock").textContent =
+    profile.speechPatternsLocked ? "Unlock" : "Lock";
+  $("speech-patterns-lock").setAttribute(
+    "aria-pressed", String(profile.speechPatternsLocked)
+  );
+
+  $("persona-prompt-save").disabled =
+    profile.personalityLocked && profile.speechPatternsLocked;
+}
+
+function openPersonaPromptEditor() {
+  activePromptEditorCharacter = $("character-name").textContent.trim();
+  $("persona-prompt-character").textContent =
+    `Character: ${activePromptEditorCharacter}`;
+
+  renderPersonaPromptEditor(
+    getCharacterPromptProfile(activePromptEditorCharacter)
+  );
+
+  const dialog = $("persona-prompt-dialog");
+  if (!dialog.open) dialog.showModal();
+}
+
+function saveUnlockedPersonaPrompts() {
+  const characterId = activePromptEditorCharacter;
+  const profile = getCharacterPromptProfile(characterId);
+
+  if (!profile.personalityLocked) {
+    profile.personalityPrompt = $("personality-prompt-text").value;
+  }
+  if (!profile.speechPatternsLocked) {
+    profile.speechPatternsPrompt = $("speech-patterns-prompt-text").value;
+  }
+
+  try {
+    saveCharacterPromptProfile(characterId, profile);
+    renderPersonaPromptEditor(profile);
+    $("persona-prompt-status").textContent =
+      "Saved locally for this character.";
+  } catch (error) {
+    $("persona-prompt-status").textContent =
+      `Could not save: ${String(error?.message ?? error)}`;
+  }
+}
+
+function togglePersonaPromptLock(which) {
+  const characterId = activePromptEditorCharacter;
+  const profile = getCharacterPromptProfile(characterId);
+
+  if (which === "personality") {
+    if (!profile.personalityLocked) {
+      profile.personalityPrompt = $("personality-prompt-text").value;
+      profile.personalityLocked = true;
+    } else {
+      profile.personalityLocked = false;
+    }
+  } else {
+    if (!profile.speechPatternsLocked) {
+      profile.speechPatternsPrompt = $("speech-patterns-prompt-text").value;
+      profile.speechPatternsLocked = true;
+    } else {
+      profile.speechPatternsLocked = false;
+    }
+  }
+
+  try {
+    saveCharacterPromptProfile(characterId, profile);
+    renderPersonaPromptEditor(profile);
+    $("persona-prompt-status").textContent = profile.personalityLocked ||
+      profile.speechPatternsLocked
+        ? "Lock state saved for this character."
+        : "Both prompt sections are unlocked.";
+  } catch (error) {
+    $("persona-prompt-status").textContent =
+      `Could not save lock state: ${String(error?.message ?? error)}`;
+  }
+}
+
+$("edit-persona").addEventListener("click", openPersonaPromptEditor);
+$("persona-prompt-close").addEventListener("click", () => {
+  $("persona-prompt-dialog").close();
+});
+$("persona-prompt-save").addEventListener(
+  "click", saveUnlockedPersonaPrompts
+);
+$("personality-lock").addEventListener(
+  "click", () => togglePersonaPromptLock("personality")
+);
+$("speech-patterns-lock").addEventListener(
+  "click", () => togglePersonaPromptLock("speech")
+);
+'@
+
+# Replace the old Notepad-based Edit personality click handler.
+$oldEditPersonaListener = @'
+$("edit-persona").addEventListener("click", async () => {
+  try {
+    await invoke("edit_persona");
+    showError(null);
+  } catch (error) {
+    showError(error);
+  }
+});
+'@
+$newEditPersonaListener = @'
+$("edit-persona").addEventListener("click", openPersonaPromptEditor);
+'@
+Replace-Text "src\chat.js" $oldEditPersonaListener $newEditPersonaListener
+
+Write-Host "Per-character editable personality and speech-pattern settings generated."
