@@ -1627,6 +1627,715 @@ header .header-actions {
 footer, #empty-state { display: none !important; }
 '@
 
+# --- Memory milestone 1: local per-character storage and CRUD ---
+
+Append-File "src-tauri\src\memory.rs" @'
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Manager};
+
+const MEMORY_SCHEMA_VERSION: i64 = 1;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MemoryRecord {
+    pub id: String,
+    pub character_id: String,
+    #[serde(rename = "type")]
+    pub memory_type: String,
+    pub title: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub importance: f64,
+    pub confidence: f64,
+    pub emotion: Option<String>,
+    pub source: String,
+    pub status: String,
+    pub superseded_by: Option<String>,
+    pub protected: bool,
+    pub event_time: Option<String>,
+    pub followed_up_at: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_accessed: Option<i64>,
+    pub embedding: Option<Vec<f32>>,
+    pub source_message_ids: Vec<String>,
+    pub derived_from_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(rename = "type")]
+    pub memory_type: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub importance: f64,
+    pub confidence: f64,
+    #[serde(default)]
+    pub emotion: Option<String>,
+    pub source: String,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub event_time: Option<String>,
+    #[serde(default)]
+    pub source_message_ids: Vec<String>,
+    #[serde(default)]
+    pub derived_from_ids: Vec<String>,
+    #[serde(default)]
+    pub embedding: Option<Vec<f32>>,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+fn new_memory_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("mem-{nanos}")
+}
+
+fn open_database(app: &AppHandle) -> Result<Connection, String> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&app_data).map_err(|e| e.to_string())?;
+
+    let conn = Connection::open(app_data.join("memories.sqlite3"))
+        .map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    initialize_database(&conn)?;
+    Ok(conn)
+}
+
+fn initialize_database(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS memory_schema (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            version INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS memories (
+            id TEXT PRIMARY KEY,
+            character_id TEXT NOT NULL,
+            memory_type TEXT NOT NULL,
+            importance REAL NOT NULL,
+            confidence REAL NOT NULL,
+            status TEXT NOT NULL,
+            protected INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            record_json TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS memories_by_character
+            ON memories(character_id, status, importance, created_at);
+
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            character_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            extracted_at INTEGER,
+            excluded_from_extraction INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS memory_sources (
+            memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            source_message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+            source_memory_id TEXT REFERENCES memories(id) ON DELETE CASCADE,
+            CHECK (
+                (source_message_id IS NOT NULL AND source_memory_id IS NULL)
+                OR
+                (source_message_id IS NULL AND source_memory_id IS NOT NULL)
+            )
+        );
+
+        CREATE TABLE IF NOT EXISTS llm_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            character_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            cached_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        ",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let version: Option<i64> = conn
+        .query_row(
+            "SELECT version FROM memory_schema WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    match version {
+        None => {
+            conn.execute(
+                "INSERT INTO memory_schema (id, version) VALUES (1, ?1)",
+                params![MEMORY_SCHEMA_VERSION],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Some(version) if version > MEMORY_SCHEMA_VERSION => {
+            return Err(format!(
+                "Memory database schema {version} is newer than this app supports."
+            ));
+        }
+        Some(version) if version < MEMORY_SCHEMA_VERSION => {
+            conn.execute(
+                "UPDATE memory_schema SET version = ?1 WHERE id = 1",
+                params![MEMORY_SCHEMA_VERSION],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn validate_memory(input: &MemoryInput) -> Result<(), String> {
+    if input.title.trim().is_empty() || input.content.trim().is_empty() {
+        return Err("A memory needs a title and content.".into());
+    }
+
+    if !["episodic", "semantic", "relational", "prospective"]
+        .contains(&input.memory_type.as_str())
+    {
+        return Err("Choose a supported memory type.".into());
+    }
+
+    if !["stated", "inferred"].contains(&input.source.as_str()) {
+        return Err("Memory source must be stated or inferred.".into());
+    }
+
+    if !input.importance.is_finite() || !(0.0..=1.0).contains(&input.importance) {
+        return Err("Memory importance must be between 0 and 1.".into());
+    }
+
+    if !input.confidence.is_finite() || !(0.0..=1.0).contains(&input.confidence) {
+        return Err("Memory confidence must be between 0 and 1.".into());
+    }
+
+    Ok(())
+}
+
+fn list_memories_conn(
+    conn: &Connection,
+    character_id: &str,
+) -> Result<Vec<MemoryRecord>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT record_json FROM memories
+             WHERE character_id = ?1
+             ORDER BY importance DESC, created_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = statement
+        .query_map(params![character_id], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+
+    let mut memories = Vec::new();
+    for row in rows {
+        let json = row.map_err(|e| e.to_string())?;
+        memories.push(serde_json::from_str(&json).map_err(|e| e.to_string())?);
+    }
+    Ok(memories)
+}
+
+fn save_memory_conn(
+    conn: &mut Connection,
+    character_id: &str,
+    input: MemoryInput,
+) -> Result<MemoryRecord, String> {
+    validate_memory(&input)?;
+
+    let requested_id = input.id.clone().filter(|id| !id.trim().is_empty());
+
+    if let Some(id) = requested_id.as_deref() {
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT character_id FROM memories WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if owner.as_deref().is_some_and(|owner| owner != character_id) {
+            return Err("That memory belongs to a different character.".into());
+        }
+    }
+
+    let old_json: Option<String> = if let Some(id) = requested_id.as_deref() {
+        conn.query_row(
+            "SELECT record_json FROM memories
+             WHERE id = ?1 AND character_id = ?2",
+            params![id, character_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+
+    let old_record: Option<MemoryRecord> = old_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+
+    let now = now_ms();
+    let mut record = old_record.unwrap_or_default();
+
+    record.id = requested_id.unwrap_or_else(new_memory_id);
+    record.character_id = character_id.to_string();
+    record.memory_type = input.memory_type;
+    record.title = input.title.trim().to_string();
+    record.content = input.content.trim().to_string();
+    record.tags = input.tags
+        .into_iter()
+        .map(|tag| tag.trim().to_string())
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    record.importance = input.importance;
+    record.confidence = input.confidence;
+    record.emotion = input.emotion;
+    record.source = input.source;
+    record.protected = input.protected;
+    record.event_time = input.event_time;
+
+    if !input.source_message_ids.is_empty() {
+        record.source_message_ids = input.source_message_ids;
+    }
+    if !input.derived_from_ids.is_empty() {
+        record.derived_from_ids = input.derived_from_ids;
+    }
+    if input.embedding.is_some() {
+        record.embedding = input.embedding;
+    }
+    if record.status.is_empty() {
+        record.status = "active".into();
+    }
+    if record.created_at == 0 {
+        record.created_at = now;
+    }
+    record.updated_at = now;
+
+    let record_json = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+    let protected = if record.protected { 1_i64 } else { 0_i64 };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    for source_id in &record.source_message_ids {
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT character_id FROM messages WHERE id = ?1",
+                params![source_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if owner.as_deref() != Some(character_id) {
+            return Err("A source message is missing or belongs to another character.".into());
+        }
+    }
+
+    for source_id in &record.derived_from_ids {
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT character_id FROM memories WHERE id = ?1",
+                params![source_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if owner.as_deref() != Some(character_id) {
+            return Err("A source memory is missing or belongs to another character.".into());
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO memories
+         (id, character_id, memory_type, importance, confidence, status,
+          protected, created_at, record_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(id) DO UPDATE SET
+           memory_type = excluded.memory_type,
+           importance = excluded.importance,
+           confidence = excluded.confidence,
+           status = excluded.status,
+           protected = excluded.protected,
+           record_json = excluded.record_json
+         WHERE memories.character_id = excluded.character_id",
+        params![
+            record.id,
+            record.character_id,
+            record.memory_type,
+            record.importance,
+            record.confidence,
+            record.status,
+            protected,
+            record.created_at,
+            record_json
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "DELETE FROM memory_sources WHERE memory_id = ?1",
+        params![record.id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    for source_id in &record.source_message_ids {
+        tx.execute(
+            "INSERT INTO memory_sources
+             (memory_id, source_message_id, source_memory_id)
+             VALUES (?1, ?2, NULL)",
+            params![record.id, source_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    for source_id in &record.derived_from_ids {
+        tx.execute(
+            "INSERT INTO memory_sources
+             (memory_id, source_message_id, source_memory_id)
+             VALUES (?1, NULL, ?2)",
+            params![record.id, source_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(record)
+}
+
+fn delete_memory_conn(
+    conn: &mut Connection,
+    character_id: &str,
+    memory_id: &str,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    let owner: Option<String> = tx
+        .query_row(
+            "SELECT character_id FROM memories WHERE id = ?1",
+            params![memory_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    if owner.as_deref() != Some(character_id) {
+        return Err("That memory was not found for this character.".into());
+    }
+
+    let ids: Vec<String> = {
+        let mut statement = tx
+            .prepare(
+                "WITH RECURSIVE doomed(id) AS (
+                   SELECT id FROM memories WHERE id = ?1 AND character_id = ?2
+                   UNION
+                   SELECT sources.memory_id
+                   FROM memory_sources sources
+                   JOIN doomed ON sources.source_memory_id = doomed.id
+                   JOIN memories ON memories.id = sources.memory_id
+                   WHERE memories.character_id = ?2
+                 )
+                 SELECT id FROM doomed",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = statement
+            .query_map(params![memory_id, character_id], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+
+        let mut values = Vec::new();
+        for row in rows {
+            values.push(row.map_err(|e| e.to_string())?);
+        }
+        values
+    };
+
+    for id in &ids {
+        let source_ids: Vec<String> = {
+            let mut statement = tx
+                .prepare(
+                    "SELECT source_message_id FROM memory_sources
+                     WHERE memory_id = ?1 AND source_message_id IS NOT NULL",
+                )
+                .map_err(|e| e.to_string())?;
+
+            let rows = statement
+                .query_map(params![id], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+
+            let mut values = Vec::new();
+            for row in rows {
+                values.push(row.map_err(|e| e.to_string())?);
+            }
+            values
+        };
+
+        for source_id in source_ids {
+            tx.execute(
+                "UPDATE messages SET excluded_from_extraction = 1
+                 WHERE id = ?1 AND character_id = ?2",
+                params![source_id, character_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    for id in ids {
+        tx.execute(
+            "DELETE FROM memories WHERE id = ?1 AND character_id = ?2",
+            params![id, character_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())
+}
+
+fn record_turn_conn(
+    conn: &mut Connection,
+    character_id: &str,
+    turn_id: &str,
+    user_message: &str,
+    assistant_message: &str,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let created_at = now_ms();
+
+    for (role, suffix, content) in [
+        ("user", "user", user_message),
+        ("assistant", "assistant", assistant_message),
+    ] {
+        let id = format!("{character_id}:{turn_id}:{suffix}");
+        tx.execute(
+            "INSERT OR IGNORE INTO messages
+             (id, character_id, role, content, created_at,
+              extracted_at, excluded_from_extraction)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0)",
+            params![id, character_id, role, content, created_at],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub(crate) fn record_turn_internal(
+    app: &AppHandle,
+    character_id: &str,
+    turn_id: &str,
+    user_message: &str,
+    assistant_message: &str,
+) -> Result<(), String> {
+    let mut conn = open_database(app)?;
+    record_turn_conn(
+        &mut conn,
+        character_id,
+        turn_id,
+        user_message,
+        assistant_message,
+    )
+}
+
+#[tauri::command]
+pub fn record_turn(
+    character_id: String,
+    turn_id: String,
+    user_message: String,
+    assistant_message: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    record_turn_internal(
+        &app,
+        &character_id,
+        &turn_id,
+        &user_message,
+        &assistant_message,
+    )
+}
+
+#[tauri::command]
+pub fn list_memories(
+    character_id: String,
+    app: AppHandle,
+) -> Result<Vec<MemoryRecord>, String> {
+    let conn = open_database(&app)?;
+    list_memories_conn(&conn, &character_id)
+}
+
+#[tauri::command]
+pub fn save_memory(
+    character_id: String,
+    input: MemoryInput,
+    app: AppHandle,
+) -> Result<MemoryRecord, String> {
+    let mut conn = open_database(&app)?;
+    save_memory_conn(&mut conn, &character_id, input)
+}
+
+#[tauri::command]
+pub fn delete_memory(
+    character_id: String,
+    memory_id: String,
+    app: AppHandle,
+) -> Result<(), String> {
+    let mut conn = open_database(&app)?;
+    delete_memory_conn(&mut conn, &character_id, &memory_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_connection() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize_database(&conn).unwrap();
+        conn
+    }
+
+    fn sample_input(title: &str) -> MemoryInput {
+        MemoryInput {
+            id: None,
+            memory_type: "semantic".into(),
+            title: title.into(),
+            content: format!("Memory about {title}"),
+            tags: vec!["game".into()],
+            importance: 0.8,
+            confidence: 0.9,
+            emotion: None,
+            source: "stated".into(),
+            protected: false,
+            event_time: None,
+            source_message_ids: Vec::new(),
+            derived_from_ids: Vec::new(),
+            embedding: None,
+        }
+    }
+
+    #[test]
+    fn migrations_are_idempotent() {
+        let conn = test_connection();
+        initialize_database(&conn).unwrap();
+    }
+
+    #[test]
+    fn memories_are_isolated_by_character() {
+        let mut conn = test_connection();
+        save_memory_conn(&mut conn, "Ember", sample_input("Favorite faction")).unwrap();
+        save_memory_conn(&mut conn, "OtherCharacter", sample_input("Favorite faction")).unwrap();
+
+        assert_eq!(list_memories_conn(&conn, "Ember").unwrap().len(), 1);
+        assert_eq!(list_memories_conn(&conn, "OtherCharacter").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deletion_removes_derived_memories_and_excludes_sources() {
+        let mut conn = test_connection();
+        record_turn_conn(&mut conn, "Ember", "turn-1", "I like this faction", "I'll remember it").unwrap();
+
+        let mut parent = sample_input("Favorite faction");
+        parent.source_message_ids = vec!["Ember:turn-1:user".into()];
+        let parent = save_memory_conn(&mut conn, "Ember", parent).unwrap();
+
+        let mut derived = sample_input("Game preference summary");
+        derived.derived_from_ids = vec![parent.id.clone()];
+        derived.source_message_ids = vec!["Ember:turn-1:assistant".into()];
+        save_memory_conn(&mut conn, "Ember", derived).unwrap();
+
+        delete_memory_conn(&mut conn, "Ember", &parent.id).unwrap();
+
+        assert!(list_memories_conn(&conn, "Ember").unwrap().is_empty());
+
+        let excluded: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages
+                 WHERE character_id = 'Ember' AND excluded_from_extraction = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(excluded, 2);
+    }
+}
+'@
+
+# Declare the module and expose its storage commands.
+$oldChatModule = @'
+mod chat;
+'@
+$newChatModule = @'
+mod chat;
+mod memory;
+'@
+Replace-Text "src-tauri\src\lib.rs" $oldChatModule $newChatModule
+
+$oldMemoryHandler = @'
+            chat::exit_app,
+'@
+$newMemoryHandler = @'
+            chat::exit_app,
+            memory::record_turn,
+            memory::list_memories,
+            memory::save_memory,
+            memory::delete_memory,
+'@
+Replace-Text "src-tauri\src\lib.rs" $oldMemoryHandler $newMemoryHandler
+
+# Queue each successful chat turn locally. This makes no LLM call.
+$oldHistorySave = @'
+    save_history(&app, &info.character, &saved)?;
+'@
+$newHistorySave = @'
+    save_history(&app, &info.character, &saved)?;
+
+    if saved.len() >= 2 {
+        let user_text = saved[saved.len() - 2].content.clone();
+        let _ = crate::memory::record_turn_internal(
+            &app,
+            &info.character,
+            &request_id,
+            &user_text,
+            &assistant.content,
+        );
+    }
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldHistorySave $newHistorySave
+
+Write-Host "Per-character memory storage and CRUD commands generated."
+
 Write-Host "Floating controls and transparent chat surfaces generated."
 
 Write-Host "Transparent chat surfaces and floating Exit control generated."
