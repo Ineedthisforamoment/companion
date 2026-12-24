@@ -1532,30 +1532,7 @@ $newExitCommand = @'
 '@
 Replace-Text "src-tauri\src\lib.rs" $oldExitCommand $newExitCommand
 
-Append-File "src-tauri\src\chat.rs" @'
-
-#[tauri::command]
-pub fn exit_app(app: AppHandle) {
-    app.exit(0);
-}
-'@
-
 # Move Hide beside the gear and wire the cross to the new exit command.
-Append-File "src\chat.js" @'
-
-const headerControls = document.querySelector(".header-actions");
-if (headerControls && $("hide-chat") && $("settings-toggle")) {
-  headerControls.insertBefore($("hide-chat"), $("settings-toggle"));
-}
-
-$("exit-chat").addEventListener("click", async () => {
-  try {
-    await invoke("exit_app");
-  } catch (error) {
-    showError(error);
-  }
-});
-'@
 
 Append-File "src\chat.css" @'
 
