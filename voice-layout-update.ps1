@@ -3950,28 +3950,30 @@ Replace-Text "src-tauri\src\chat.rs" `
   'let mut system_content = system_prompt(&app, &info, &persona_prompt, &speech_patterns_prompt);'
 
 # Use the edited personality and speech text as separate prompt sections.
-$oldPromptSystemFunction = @'
-fn system_prompt(app: &AppHandle, info: &StageInfo) -> String {
-    let art = app.state::<ArtFolder>();
-    let persona = inside(&art.0, &info.character)
-        .ok()
-        .and_then(|dir| fs::read_to_string(dir.join("persona.txt")).ok())
-        .map(|s| s.trim_start_matches('\u{feff}').trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!(
-            "You are {}, a warm, witty desktop companion.", info.character
-        ));
 
-    format!(
-        "{persona}\n\nStay in character. Keep replies casual and concise. \
-         You cannot see the user's screen yet, so never pretend that you can. \
-         Start every reply with one emotion tag in square brackets, choosing only from: {}.",
-        info.emotions.join(", ")
-    )
+$chatRustPath = Join-Path $PWD.Path "src-tauri\src\chat.rs"
+$chatRust = [IO.File]::ReadAllText($chatRustPath).Replace("`r`n", "`n")
+
+$systemStart = $chatRust.IndexOf(
+  "fn system_prompt",
+  [System.StringComparison]::Ordinal
+)
+
+$nextFunction = if ($systemStart -ge 0) {
+  $chatRust.IndexOf(
+    "fn split_emotion",
+    $systemStart,
+    [System.StringComparison]::Ordinal
+  )
+} else {
+  -1
 }
-'@
 
-$newPromptSystemFunction = @'
+if ($systemStart -lt 0 -or $nextFunction -lt 0) {
+  throw "Could not find the system_prompt and split_emotion functions in chat.rs."
+}
+
+$replacementSystemPrompt = @'
 fn system_prompt(
     app: &AppHandle,
     info: &StageInfo,
@@ -3990,7 +3992,7 @@ fn system_prompt(
             info.character
         ));
 
-    // Do not trim or rewrite either user-provided prompt.
+    // Keep the user's prompt text as supplied.
     let persona = if persona_override.is_empty() {
         fallback_persona
     } else {
@@ -4005,15 +4007,29 @@ fn system_prompt(
     }
 
     prompt.push_str(&format!(
-        "\n\nYou cannot see the user's screen yet, so never pretend that you can. \
-         Start every reply with one emotion tag in square brackets, choosing only from: {}.",
+        "\n\nStay in character. You cannot see the user's screen yet, so never \
+         pretend that you can. Start every reply with one emotion tag in square \
+         brackets, choosing only from: {}.",
         info.emotions.join(", ")
     ));
 
     prompt
 }
+
 '@
-Replace-Text "src-tauri\src\chat.rs" $oldPromptSystemFunction $newPromptSystemFunction
+
+$replacementSystemPrompt = $replacementSystemPrompt.Replace("`r`n", "`n")
+
+$chatRust =
+    $chatRust.Substring(0, $systemStart) +
+    $replacementSystemPrompt +
+    $chatRust.Substring($nextFunction)
+
+[IO.File]::WriteAllText(
+  $chatRustPath,
+  $chatRust,
+  (New-Object Text.UTF8Encoding($false))
+)
 
 # Add the two prompt modules to the frontend's send_message call.
 $oldPromptSendCall = @'
