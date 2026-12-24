@@ -2883,13 +2883,6 @@ mod memory_flush_timing_tests {
 }
 '@
 
-Replace-Text "src-tauri\src\lib.rs" `
-  '            memory::maybe_extract_memories,' `
-  @'
-            memory::maybe_extract_memories,
-            memory::end_memory_session,
-            memory::flush_memories_if_idle,
-'@
 
 $oldMemoryInvocation = @'
     void invoke("maybe_extract_memories", {
@@ -2969,21 +2962,10 @@ $oldM2Handler = @'
 $newM2Handler = @'
             memory::delete_memory,
             memory::maybe_extract_memories,
+            memory::end_memory_session,
+            memory::flush_memories_if_idle,
 '@
 Replace-Text "src-tauri\src\lib.rs" $oldM2Handler $newM2Handler
-
-# Ask the background extractor to check the queue after each completed turn.
-$oldReplyPresentation = @'
-    await presentLiveReply(result, assistantBubble);
-'@
-$newReplyPresentation = @'
-    void invoke("maybe_extract_memories", {
-      characterId: $("character-name").textContent.trim(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-    }).catch(() => {});
-    await presentLiveReply(result, assistantBubble);
-'@
-Replace-Text "src\chat.js" $oldReplyPresentation $newReplyPresentation
 
 Write-Host "Per-character memory storage and CRUD commands generated."
 
