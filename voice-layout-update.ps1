@@ -2770,6 +2770,198 @@ mod m2_batch_tests {
 }
 '@
 
+# --- Milestone 2B: force flush and 15-minute idle flush ---
+
+$oldFlushSignature = @'
+async fn flush_memory_batch(
+    app: &AppHandle,
+    character_id: &str,
+    timezone: &str,
+) -> Result<usize, String> {
+'@
+$newFlushSignature = @'
+async fn flush_memory_batch(
+    app: &AppHandle,
+    character_id: &str,
+    timezone: &str,
+    force: bool,
+) -> Result<usize, String> {
+'@
+Replace-Text "src-tauri\src\memory.rs" $oldFlushSignature $newFlushSignature
+
+$oldFlushGate = @'
+    if !extraction_due(user_count) {
+        return Ok(0);
+    }
+'@
+$newFlushGate = @'
+    if !should_flush_batch(messages.len(), user_count, force) {
+        return Ok(0);
+    }
+'@
+Replace-Text "src-tauri\src\memory.rs" $oldFlushGate $newFlushGate
+
+$oldMaybeFlushCall = @'
+    let result = flush_memory_batch(&app, &character_id, &timezone).await;
+'@
+$newMaybeFlushCall = @'
+    let result = flush_memory_batch(&app, &character_id, &timezone, false).await;
+'@
+Replace-Text "src-tauri\src\memory.rs" $oldMaybeFlushCall $newMaybeFlushCall
+
+Append-File "src-tauri\src\memory.rs" @'
+
+const MEMORY_IDLE_MS: i64 = 15 * 60 * 1000;
+
+fn should_flush_batch(
+    pending_message_count: usize,
+    pending_user_count: usize,
+    force: bool,
+) -> bool {
+    pending_message_count > 0 && (force || extraction_due(pending_user_count))
+}
+
+fn memory_idle_due(last_activity_ms: i64, now: i64) -> bool {
+    now.saturating_sub(last_activity_ms) >= MEMORY_IDLE_MS
+}
+
+#[tauri::command]
+pub async fn end_memory_session(
+    character_id: String,
+    timezone: String,
+    app: AppHandle,
+) -> Result<usize, String> {
+    let locks = ACTIVE_MEMORY_EXTRACTIONS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+    {
+        let mut active = locks.lock().map_err(|_| "Memory extraction lock failed.")?;
+        if !active.insert(character_id.clone()) {
+            return Ok(0);
+        }
+    }
+
+    let result = flush_memory_batch(&app, &character_id, &timezone, true).await;
+
+    if let Ok(mut active) = locks.lock() {
+        active.remove(&character_id);
+    }
+
+    result
+}
+
+#[tauri::command]
+pub async fn flush_memories_if_idle(
+    character_id: String,
+    timezone: String,
+    last_activity_ms: i64,
+    app: AppHandle,
+) -> Result<usize, String> {
+    if !memory_idle_due(last_activity_ms, now_ms()) {
+        return Ok(0);
+    }
+
+    end_memory_session(character_id, timezone, app).await
+}
+
+#[cfg(test)]
+mod memory_flush_timing_tests {
+    use super::*;
+
+    #[test]
+    fn session_end_flushes_even_below_batch_size() {
+        assert!(!should_flush_batch(6, 3, false));
+        assert!(should_flush_batch(6, 3, true));
+        assert!(!should_flush_batch(0, 3, true));
+    }
+
+    #[test]
+    fn idle_flush_requires_fifteen_minutes() {
+        assert!(!memory_idle_due(1_000, 1_000 + MEMORY_IDLE_MS - 1));
+        assert!(memory_idle_due(1_000, 1_000 + MEMORY_IDLE_MS));
+    }
+}
+'@
+
+Replace-Text "src-tauri\src\lib.rs" `
+  '            memory::maybe_extract_memories,' `
+  @'
+            memory::maybe_extract_memories,
+            memory::end_memory_session,
+            memory::flush_memories_if_idle,
+'@
+
+$oldMemoryInvocation = @'
+    void invoke("maybe_extract_memories", {
+      characterId: $("character-name").textContent.trim(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    }).catch(() => {});
+'@
+$newMemoryInvocation = @'
+    void invoke("maybe_extract_memories", {
+      characterId: $("character-name").textContent.trim(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    }).catch(() => {});
+    scheduleMemoryIdleFlush();
+'@
+Replace-Text "src\chat.js" $oldMemoryInvocation $newMemoryInvocation
+
+$oldHideHandler = @'
+  $("hide-chat").addEventListener("click", async () => {
+    await chatWindow.hide();
+  });
+'@
+$newHideHandler = @'
+  $("hide-chat").addEventListener("click", async () => {
+    const session = memorySessionArgs();
+    void invoke("end_memory_session", session).catch(() => {});
+    await chatWindow.hide();
+  });
+'@
+Replace-Text "src\chat.js" $oldHideHandler $newHideHandler
+
+$oldExitCall = @'
+    await invoke("exit_app");
+'@
+$newExitCall = @'
+    await invoke("end_memory_session", memorySessionArgs()).catch(() => {});
+    await invoke("exit_app");
+'@
+Replace-Text "src\chat.js" $oldExitCall $newExitCall
+
+Append-File "src\chat.js" @'
+
+const MEMORY_IDLE_DELAY_MS = 15 * 60 * 1000;
+let memoryIdleTimer = null;
+let memoryIdleGeneration = 0;
+
+function memorySessionArgs(lastActivityMs = Date.now()) {
+  return {
+    characterId: $("character-name").textContent.trim(),
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    lastActivityMs
+  };
+}
+
+function scheduleMemoryIdleFlush() {
+  memoryIdleGeneration += 1;
+  const thisTimer = memoryIdleGeneration;
+  const lastActivityMs = Date.now();
+
+  if (memoryIdleTimer !== null) clearTimeout(memoryIdleTimer);
+
+  memoryIdleTimer = setTimeout(() => {
+    if (thisTimer !== memoryIdleGeneration) return;
+    void invoke(
+      "flush_memories_if_idle",
+      memorySessionArgs(lastActivityMs)
+    ).catch(() => {});
+  }, MEMORY_IDLE_DELAY_MS);
+}
+'@
+
+Write-Host "Memory session-end and idle flushes generated."
+
 # Add the command to the existing Tauri handler list.
 $oldM2Handler = @'
             memory::delete_memory,
