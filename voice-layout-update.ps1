@@ -1383,16 +1383,6 @@ $newHideHandler = @'
 '@
 Replace-Text "src\chat.js" $oldHideHandler $newHideHandler
 
-# Register the app-exit command with Tauri.
-$oldExitHandler = @'
-            chat::cancel_voice_generation,
-'@
-$newExitHandler = @'
-            chat::cancel_voice_generation,
-            chat::exit_app,
-'@
-Replace-Text "src-tauri\src\lib.rs" $oldExitHandler $newExitHandler
-
 Append-File "src-tauri\src\chat.rs" @'
 
 #[tauri::command]
@@ -1531,16 +1521,6 @@ fn refresh_chat_transparency(app: AppHandle) {
 
 # --- Floating controls and transparent phone-style chat ---
 
-# Add the cross button after the chat header.
-$oldChatHeaderEnd = @'
-    </header>
-'@
-$newChatHeaderEnd = @'
-    </header>
-    <button id="exit-chat" class="floating-exit" type="button"
-            aria-label="Exit Ember" title="Exit">×</button>
-'@
-Replace-Text "src\chat.html" $oldChatHeaderEnd $newChatHeaderEnd
 
 # Make the cross quit the app, rather than hide the chat window to the tray.
 $oldExitCommand = @'
