@@ -3479,3 +3479,461 @@ $newMemorySystemBlock = @'
 Replace-Text "src-tauri\src\chat.rs" $oldMemorySystemBlock $newMemorySystemBlock
 
 Write-Host "M3 character-scoped memory retrieval generated."
+
+# --- M4A: read-only memory panel and local diagnostics ---
+
+# Log which memories retrieval selected. Do not log the user's query.
+$oldMemorySelection = @'
+    let selected =
+        select_relevant_memories_for_character(&memories, character_id, query);
+
+    if selected.is_empty() {
+'@
+
+$newMemorySelection = @'
+    let selected =
+        select_relevant_memories_for_character(&memories, character_id, query);
+
+    let selected_ids: Vec<String> =
+        selected.iter().map(|memory| memory.id.clone()).collect();
+    record_memory_retrieval(&conn, character_id, &selected_ids);
+
+    if selected.is_empty() {
+'@
+
+Replace-Text "src-tauri\src\memory.rs" $oldMemorySelection $newMemorySelection
+
+Append-File "src-tauri\src\memory.rs" @'
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDiagnostics {
+    pub pending_user_messages: i64,
+    pub pending_total_messages: i64,
+    pub active_memory_count: i64,
+    pub protected_memory_count: i64,
+    pub extracted_message_count: i64,
+    pub last_successful_extraction_ms: Option<i64>,
+    pub last_retrieval_ms: Option<i64>,
+    pub last_retrieved_memory_ids: Vec<String>,
+}
+
+fn ensure_memory_retrieval_log(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS memory_retrieval_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            character_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            selected_memory_ids TEXT NOT NULL
+        );",
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn record_memory_retrieval(
+    conn: &Connection,
+    character_id: &str,
+    selected_ids: &[String],
+) {
+    // Logging failure must not prevent retrieval or block a chat reply.
+    if ensure_memory_retrieval_log(conn).is_err() {
+        return;
+    }
+
+    let ids_json = serde_json::to_string(selected_ids)
+        .unwrap_or_else(|_| "[]".to_string());
+
+    let _ = conn.execute(
+        "INSERT INTO memory_retrieval_log
+         (character_id, created_at, selected_memory_ids)
+         VALUES (?1, ?2, ?3)",
+        params![character_id, now_ms(), ids_json],
+    );
+
+    // Keep only the most recent 50 retrieval records per character.
+    let _ = conn.execute(
+        "DELETE FROM memory_retrieval_log
+         WHERE character_id = ?1
+           AND id NOT IN (
+             SELECT id FROM memory_retrieval_log
+             WHERE character_id = ?1
+             ORDER BY id DESC
+             LIMIT 50
+           )",
+        params![character_id],
+    );
+}
+
+#[tauri::command]
+pub fn get_memory_diagnostics(
+    character_id: String,
+    app: AppHandle,
+) -> Result<MemoryDiagnostics, String> {
+    let conn = open_database(&app)?;
+    ensure_memory_retrieval_log(&conn)?;
+
+    let pending_user_messages: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE character_id = ?1
+               AND role = 'user'
+               AND extracted_at IS NULL
+               AND excluded_from_extraction = 0",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let pending_total_messages: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE character_id = ?1
+               AND extracted_at IS NULL
+               AND excluded_from_extraction = 0",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let active_memory_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories
+             WHERE character_id = ?1 AND status = 'active'",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let protected_memory_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories
+             WHERE character_id = ?1
+               AND status = 'active'
+               AND protected = 1",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let extracted_message_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE character_id = ?1 AND extracted_at IS NOT NULL",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let last_successful_extraction_ms: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(extracted_at) FROM messages WHERE character_id = ?1",
+            params![character_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let last_retrieval: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT created_at, selected_memory_ids
+             FROM memory_retrieval_log
+             WHERE character_id = ?1
+             ORDER BY id DESC
+             LIMIT 1",
+            params![character_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+
+    let (last_retrieval_ms, last_retrieved_memory_ids) =
+        match last_retrieval {
+            Some((timestamp, ids_json)) => {
+                let ids = serde_json::from_str::<Vec<String>>(&ids_json)
+                    .unwrap_or_default();
+                (Some(timestamp), ids)
+            }
+            None => (None, Vec::new()),
+        };
+
+    Ok(MemoryDiagnostics {
+        pending_user_messages,
+        pending_total_messages,
+        active_memory_count,
+        protected_memory_count,
+        extracted_message_count,
+        last_successful_extraction_ms,
+        last_retrieval_ms,
+        last_retrieved_memory_ids,
+    })
+}
+
+'@
+
+# Register the diagnostics command with Tauri.
+Replace-Text "src-tauri\src\lib.rs" `
+  '            memory::flush_memories_if_idle,' `
+  @'
+            memory::flush_memories_if_idle,
+            memory::get_memory_diagnostics,
+'@
+
+# Add a button inside Settings to open the read-only panel.
+$oldMemoryPanelButton = @'
+      <button id="hide-chat" class="secondary" type="button">Hide chat</button>
+'@
+
+$newMemoryPanelButton = @'
+      <button id="hide-chat" class="secondary" type="button">Hide chat</button>
+      <button id="memory-open" class="secondary" type="button">Memories &amp; diagnostics</button>
+'@
+
+Replace-Text "src\chat.html" $oldMemoryPanelButton $newMemoryPanelButton
+
+# Add the dialog before the chat page's closing body tag.
+$oldMemoryBodyEnd = @'
+  </body>
+'@
+
+$newMemoryBodyEnd = @'
+    <dialog id="memory-dialog" class="memory-dialog"
+            aria-labelledby="memory-dialog-title">
+      <div class="memory-dialog-header">
+        <div>
+          <h2 id="memory-dialog-title">Memories &amp; diagnostics</h2>
+          <p id="memory-character-label"></p>
+        </div>
+        <button id="memory-close" class="secondary" type="button">Close</button>
+      </div>
+
+      <p id="memory-panel-status" aria-live="polite"></p>
+
+      <section class="memory-panel-section">
+        <h3>Diagnostics</h3>
+        <div id="memory-diagnostics-content"></div>
+        <small>Retrieval diagnostics store timestamps and selected memory IDs, not chat text.</small>
+      </section>
+
+      <section class="memory-panel-section">
+        <h3>Saved memories</h3>
+        <div id="memory-record-list"></div>
+      </section>
+    </dialog>
+  </body>
+'@
+
+Replace-Text "src\chat.html" $oldMemoryBodyEnd $newMemoryBodyEnd
+
+Append-File "src\chat.css" @'
+
+/* Read-only Memories and diagnostics dialog */
+#memory-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: 82vh;
+  overflow-y: auto;
+  padding: 18px;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 16px;
+  background: rgba(35, 30, 29, .98);
+  color: #f2f3f5;
+  box-shadow: 0 12px 36px rgba(0,0,0,.55);
+}
+#memory-dialog::backdrop {
+  background: rgba(0,0,0,.58);
+  backdrop-filter: blur(3px);
+}
+.memory-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.memory-dialog-header h2,
+.memory-panel-section h3 { margin: 0 0 8px; }
+#memory-character-label,
+#memory-panel-status { color: #b5bac1; }
+.memory-panel-section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255,255,255,.12);
+}
+#memory-diagnostics-content {
+  display: grid;
+  gap: 5px;
+}
+.memory-diagnostic-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(255,255,255,.07);
+}
+.memory-diagnostic-row span { color: #b5bac1; }
+.memory-diagnostic-row strong { text-align: right; }
+.memory-record-card {
+  margin: 9px 0;
+  padding: 11px;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 11px;
+  background: rgba(255,255,255,.05);
+}
+.memory-record-card h4 { margin: 0 0 6px; }
+.memory-record-card p { margin: 5px 0; white-space: pre-wrap; }
+.memory-record-meta { color: #b5bac1; font-size: 11px; }
+'@
+
+Append-File "src\chat.js" @'
+
+function memoryPanelDate(value) {
+  if (value === null || value === undefined || !Number(value)) return "Never";
+  const date = new Date(Number(value));
+  return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
+}
+
+function addMemoryDiagnosticRow(container, label, value) {
+  const row = document.createElement("div");
+  row.className = "memory-diagnostic-row";
+
+  const name = document.createElement("span");
+  name.textContent = label;
+
+  const result = document.createElement("strong");
+  result.textContent = String(value);
+
+  row.append(name, result);
+  container.append(row);
+}
+
+function renderMemoryDiagnostics(diagnostics, memories) {
+  const container = document.getElementById("memory-diagnostics-content");
+  container.replaceChildren();
+
+  addMemoryDiagnosticRow(
+    container, "Active memories", diagnostics.activeMemoryCount ?? 0
+  );
+  addMemoryDiagnosticRow(
+    container, "Protected memories", diagnostics.protectedMemoryCount ?? 0
+  );
+  addMemoryDiagnosticRow(
+    container, "Pending user messages", diagnostics.pendingUserMessages ?? 0
+  );
+  addMemoryDiagnosticRow(
+    container, "Pending messages total", diagnostics.pendingTotalMessages ?? 0
+  );
+  addMemoryDiagnosticRow(
+    container, "Messages extracted", diagnostics.extractedMessageCount ?? 0
+  );
+  addMemoryDiagnosticRow(
+    container,
+    "Last completed extraction",
+    memoryPanelDate(diagnostics.lastSuccessfulExtractionMs)
+  );
+  addMemoryDiagnosticRow(
+    container,
+    "Last retrieval",
+    memoryPanelDate(diagnostics.lastRetrievalMs)
+  );
+
+  const selectedIds = diagnostics.lastRetrievedMemoryIds || [];
+  const selectedTitles = selectedIds.map((id) => {
+    const record = memories.find((memory) => memory.id === id);
+    return record ? record.title : "Memory no longer present";
+  });
+
+  addMemoryDiagnosticRow(
+    container,
+    "Passed the last retrieval gate",
+    selectedTitles.length ? selectedTitles.join("; ") : "None"
+  );
+}
+
+function renderMemoryRecords(memories) {
+  const container = document.getElementById("memory-record-list");
+  container.replaceChildren();
+
+  if (!memories.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "No saved memories for this character yet.";
+    container.append(empty);
+    return;
+  }
+
+  const ordered = [...memories].sort(
+    (left, right) => Number(right.importance || 0) - Number(left.importance || 0)
+  );
+
+  for (const memory of ordered) {
+    const card = document.createElement("article");
+    card.className = "memory-record-card";
+
+    const title = document.createElement("h4");
+    title.textContent = memory.title || "Untitled memory";
+
+    const content = document.createElement("p");
+    content.textContent = memory.content || "";
+
+    const meta = document.createElement("p");
+    meta.className = "memory-record-meta";
+    meta.textContent =
+      `${memory.type || "unknown type"} · ` +
+      `importance ${Number(memory.importance || 0).toFixed(2)} · ` +
+      `confidence ${Number(memory.confidence || 0).toFixed(2)} · ` +
+      `${memory.source || "unknown source"} · ` +
+      `${memory.protected ? "protected" : "not protected"} · ` +
+      `${memory.status || "unknown status"}`;
+
+    const updated = document.createElement("p");
+    updated.className = "memory-record-meta";
+    updated.textContent = `Updated: ${memoryPanelDate(memory.updatedAt)}`;
+
+    card.append(title, content, meta, updated);
+
+    if (Array.isArray(memory.tags) && memory.tags.length) {
+      const tags = document.createElement("p");
+      tags.className = "memory-record-meta";
+      tags.textContent = `Tags: ${memory.tags.join(", ")}`;
+      card.append(tags);
+    }
+
+    container.append(card);
+  }
+}
+
+async function openMemoryPanel() {
+  const dialog = document.getElementById("memory-dialog");
+  const status = document.getElementById("memory-panel-status");
+  const characterId =
+    document.getElementById("character-name").textContent.trim();
+
+  document.getElementById("memory-character-label").textContent =
+    `Character: ${characterId}`;
+
+  if (!dialog.open) dialog.showModal();
+  status.textContent = "Loading local memories and diagnostics…";
+
+  let memories;
+  try {
+    memories = await invoke("list_memories", { characterId });
+  } catch (error) {
+    status.textContent = `Could not load memories: ${String(error?.message ?? error)}`;
+    return;
+  }
+
+  renderMemoryRecords(memories || []);
+
+  try {
+    const diagnostics = await invoke("get_memory_diagnostics", { characterId });
+    renderMemoryDiagnostics(diagnostics, memories || []);
+    status.textContent = "Read-only local memory view.";
+  } catch (error) {
+    document.getElementById("memory-diagnostics-content").textContent =
+      `Diagnostics unavailable: ${String(error?.message ?? error)}`;
+    status.textContent = "Memories loaded; diagnostics could not be read.";
+  }
+}
+
+document.getElementById("memory-open").addEventListener("click", openMemoryPanel);
+document.getElementById("memory-close").addEventListener("click", () => {
+  document.getElementById("memory-dialog").close();
+});
+
+Write-Host "Read-only memory panel and local diagnostics generated."
