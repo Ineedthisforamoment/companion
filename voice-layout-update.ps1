@@ -539,6 +539,11 @@ $badReplyHook = @'
     finishBubble(assistantBubble, result);`n    if ($("voice-replies-enabled").checked) void speakEmberReply(result.content);
 '@
 $goodReplyHook = @'
+    void invoke("maybe_extract_memories", {
+      characterId: $("character-name").textContent.trim(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    }).catch(() => {});
+    scheduleMemoryIdleFlush();
     await presentLiveReply(result, assistantBubble);
 '@
 Replace-Text "src\chat.js" $badReplyHook $goodReplyHook
@@ -2882,36 +2887,6 @@ mod memory_flush_timing_tests {
     }
 }
 '@
-
-
-$oldMemoryInvocation = @'
-    void invoke("maybe_extract_memories", {
-      characterId: $("character-name").textContent.trim(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-    }).catch(() => {});
-'@
-$newMemoryInvocation = @'
-    void invoke("maybe_extract_memories", {
-      characterId: $("character-name").textContent.trim(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-    }).catch(() => {});
-    scheduleMemoryIdleFlush();
-'@
-Replace-Text "src\chat.js" $oldMemoryInvocation $newMemoryInvocation
-
-$oldHideHandler = @'
-  $("hide-chat").addEventListener("click", async () => {
-    await chatWindow.hide();
-  });
-'@
-$newHideHandler = @'
-  $("hide-chat").addEventListener("click", async () => {
-    const session = memorySessionArgs();
-    void invoke("end_memory_session", session).catch(() => {});
-    await chatWindow.hide();
-  });
-'@
-Replace-Text "src\chat.js" $oldHideHandler $newHideHandler
 
 $oldExitCall = @'
     await invoke("exit_app");
