@@ -2346,4 +2346,171 @@ Write-Host "Chat theme, Pin, and opacity controls added."
 
 Write-Host "Seraphina and live voice replies configured."
 
+# --- Milestone 2.1: define and test the memory-extraction JSON contract ---
+
+Append-File "src-tauri\src\memory.rs" @'
+
+const MEMORY_IMPORTANCE_MIN: f64 = 0.3;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MemoryExtractionResponse {
+    pub memories: Vec<MemoryExtractionCandidate>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MemoryExtractionCandidate {
+    pub action: String,
+    #[serde(default)]
+    pub existing_memory_id: Option<String>,
+    #[serde(rename = "type")]
+    pub memory_type: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub importance: f64,
+    pub confidence: f64,
+    #[serde(default)]
+    pub emotion: Option<String>,
+    pub source: String,
+    pub protected: bool,
+    #[serde(default)]
+    pub event_time: Option<String>,
+}
+
+pub(crate) fn parse_memory_extraction(
+    response_text: &str,
+) -> Result<Vec<MemoryExtractionCandidate>, String> {
+    let parsed: MemoryExtractionResponse =
+        serde_json::from_str(response_text.trim()).map_err(|_| {
+            "Memory extraction did not return valid JSON in the expected format.".to_string()
+        })?;
+
+    for memory in &parsed.memories {
+        if !["add", "reinforce", "supersede", "ignore"]
+            .contains(&memory.action.as_str())
+        {
+            return Err("Memory extraction returned an unknown action.".into());
+        }
+
+        if !["episodic", "semantic", "relational", "prospective"]
+            .contains(&memory.memory_type.as_str())
+        {
+            return Err("Memory extraction returned an unknown memory type.".into());
+        }
+
+        if !["stated", "inferred"].contains(&memory.source.as_str()) {
+            return Err("Memory extraction returned an unknown source type.".into());
+        }
+
+        if memory.title.trim().is_empty() || memory.content.trim().is_empty() {
+            return Err("Memory extraction returned an empty title or memory.".into());
+        }
+
+        if !memory.importance.is_finite()
+            || !(0.0..=1.0).contains(&memory.importance)
+            || !memory.confidence.is_finite()
+            || !(0.0..=1.0).contains(&memory.confidence)
+        {
+            return Err("Memory extraction scores must be between 0 and 1.".into());
+        }
+
+        if ["reinforce", "supersede"].contains(&memory.action.as_str())
+            && memory.existing_memory_id.is_none()
+        {
+            return Err("A memory update action must identify its existing memory.".into());
+        }
+
+        if memory.protected && memory.action == "ignore" {
+            return Err("A protected memory cannot be marked to ignore.".into());
+        }
+    }
+
+    Ok(parsed.memories)
+}
+
+pub(crate) fn is_eligible_memory_candidate(candidate: &MemoryExtractionCandidate) -> bool {
+    candidate.protected || candidate.importance >= MEMORY_IMPORTANCE_MIN
+}
+
+#[cfg(test)]
+mod extraction_contract_tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_valid_memory_candidate() {
+        let json = r#"{
+            "memories": [{
+                "action": "add",
+                "existingMemoryId": null,
+                "type": "semantic",
+                "title": "Favorite faction",
+                "content": "The user's favorite faction in the game is the Rangers.",
+                "tags": ["game", "faction"],
+                "importance": 0.85,
+                "confidence": 0.98,
+                "emotion": "enthusiastic",
+                "source": "stated",
+                "protected": false,
+                "eventTime": null
+            }]
+        }"#;
+
+        let memories = parse_memory_extraction(json).unwrap();
+
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].title, "Favorite faction");
+        assert!(is_eligible_memory_candidate(&memories[0]));
+    }
+
+    #[test]
+    fn rejects_malformed_or_incomplete_json() {
+        assert!(parse_memory_extraction("{not json}").is_err());
+
+        let missing_required_field = r#"{
+            "memories": [{
+                "action": "add",
+                "type": "semantic",
+                "title": "A fact",
+                "content": "Some content",
+                "importance": 0.7,
+                "confidence": 0.8,
+                "source": "stated",
+                "protected": false
+            }]
+        }"#;
+
+        assert!(parse_memory_extraction(missing_required_field).is_err());
+    }
+
+    #[test]
+    fn low_importance_candidates_are_skipped_unless_protected() {
+        let ordinary = MemoryExtractionCandidate {
+            action: "add".into(),
+            existing_memory_id: None,
+            memory_type: "episodic".into(),
+            title: "Passing comment".into(),
+            content: "A one-off detail.".into(),
+            tags: Vec::new(),
+            importance: 0.2,
+            confidence: 0.9,
+            emotion: None,
+            source: "stated".into(),
+            protected: false,
+            event_time: None,
+        };
+
+        let protected = MemoryExtractionCandidate {
+            protected: true,
+            ..ordinary.clone()
+        };
+
+        assert!(!is_eligible_memory_candidate(&ordinary));
+        assert!(is_eligible_memory_candidate(&protected));
+    }
+}
+'@
+
 Write-Host "App-wide speech volume, ElevenLabs v4, and corner layout generated."
