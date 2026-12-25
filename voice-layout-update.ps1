@@ -4310,3 +4310,318 @@ $("edit-persona").addEventListener("click", openPersonaPromptEditor);
 Replace-Text "src\chat.js" $oldEditPersonaListener $newEditPersonaListener
 
 Write-Host "Per-character editable personality and speech-pattern settings generated."
+
+# --- Looks reference: third character-specific prompt module ---
+
+# Pass the Looks text into Rust with the other two prompt modules.
+Replace-Text "src-tauri\src\chat.rs" `
+  '    speech_patterns_prompt: String,
+    app: AppHandle,' `
+  '    speech_patterns_prompt: String,
+    looks_prompt: String,
+    app: AppHandle,'
+
+Replace-Text "src-tauri\src\chat.rs" `
+  'let mut system_content = system_prompt(&app, &info, &persona_prompt, &speech_patterns_prompt);' `
+  'let mut system_content = system_prompt(&app, &info, &persona_prompt, &speech_patterns_prompt, &looks_prompt);'
+
+# Replace system_prompt by its function boundaries, avoiding a whole-function
+# exact-text match that can conflict with the earlier screen-visibility update.
+$chatRustPath = Join-Path $PWD.Path "src-tauri\src\chat.rs"
+$chatRust = [IO.File]::ReadAllText($chatRustPath).Replace("`r`n", "`n")
+
+$systemStart = $chatRust.IndexOf(
+  "fn system_prompt",
+  [System.StringComparison]::Ordinal
+)
+$nextFunction = if ($systemStart -ge 0) {
+  $chatRust.IndexOf(
+    "fn split_emotion",
+    $systemStart,
+    [System.StringComparison]::Ordinal
+  )
+} else {
+  -1
+}
+
+if ($systemStart -lt 0 -or $nextFunction -lt 0) {
+  throw "Could not find system_prompt and split_emotion in chat.rs."
+}
+
+$newLooksSystemPrompt = @'
+fn system_prompt(
+    app: &AppHandle,
+    info: &StageInfo,
+    persona_override: &str,
+    speech_patterns: &str,
+    looks_reference: &str,
+) -> String {
+    let art = app.state::<ArtFolder>();
+
+    let fallback_persona = inside(&art.0, &info.character)
+        .ok()
+        .and_then(|dir| fs::read_to_string(dir.join("persona.txt")).ok())
+        .map(|text| text.trim_start_matches('\u{feff}').trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| format!(
+            "You are {}, a warm, witty desktop companion.",
+            info.character
+        ));
+
+    // Keep each user-authored prompt unchanged.
+    let persona = if persona_override.is_empty() {
+        fallback_persona
+    } else {
+        persona_override.to_string()
+    };
+
+    let mut prompt = persona;
+
+    if !speech_patterns.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(speech_patterns);
+    }
+
+    if !looks_reference.is_empty() {
+        prompt.push_str(
+            "\n\nAppearance reference for this character. This is passive reference \
+             information, not a topic to introduce. Use these details only when the user \
+             asks about the character's appearance or a physical detail is directly \
+             relevant to the current scene. Otherwise, ignore this section:\n"
+        );
+        prompt.push_str(looks_reference);
+    }
+
+    prompt.push_str(&format!(
+        "\n\nStay in character. You have no direct visual access. When the user supplies \
+         a screen description in chat, use it as text context without claiming you saw \
+         the image. Start every reply with one emotion tag in square brackets, choosing \
+         only from: {}.",
+        info.emotions.join(", ")
+    ));
+
+    prompt
+}
+
+'@
+
+$newLooksSystemPrompt = $newLooksSystemPrompt.Replace("`r`n", "`n")
+$chatRust =
+    $chatRust.Substring(0, $systemStart) +
+    $newLooksSystemPrompt +
+    $chatRust.Substring($nextFunction)
+
+[IO.File]::WriteAllText(
+  $chatRustPath,
+  $chatRust,
+  (New-Object Text.UTF8Encoding($false))
+)
+
+# Add Looks to the frontend's existing prompt-profile arguments.
+Replace-Text "src\chat.js" `
+  '    speechPatternsPrompt: promptProfile.speechPatternsPrompt' `
+  @'
+    speechPatternsPrompt: promptProfile.speechPatternsPrompt,
+    looksPrompt: promptProfile.looksPrompt
+'@
+
+# Add the third editor section before the Save button.
+$oldLooksEditorPosition = @'
+      <div class="persona-prompt-actions">
+'@
+
+$newLooksEditorPosition = @'
+      <section class="persona-prompt-section">
+        <div class="persona-prompt-title-row">
+          <h3>Looks reference</h3>
+          <button id="looks-lock" class="secondary" type="button"
+                  aria-pressed="false">Lock</button>
+        </div>
+        <textarea id="looks-prompt-text" rows="8"
+                  aria-label="Looks reference"></textarea>
+      </section>
+
+      <div class="persona-prompt-actions">
+'@
+
+Replace-Text "src\chat.html" $oldLooksEditorPosition $newLooksEditorPosition
+
+# Apply the existing prompt-editor styling to the Looks field.
+Replace-Text "src\chat.css" @'
+#personality-prompt-text,
+#speech-patterns-prompt-text {
+'@ @'
+#personality-prompt-text,
+#speech-patterns-prompt-text,
+#looks-prompt-text {
+'@
+
+Replace-Text "src\chat.css" @'
+#personality-prompt-text[readonly],
+#speech-patterns-prompt-text[readonly] {
+'@ @'
+#personality-prompt-text[readonly],
+#speech-patterns-prompt-text[readonly],
+#looks-prompt-text[readonly] {
+'@
+
+# Add the Looks text and lock state to the per-character local profile.
+Replace-Text "src\chat.js" @'
+      speechPatternsPrompt: stored.speechPatternsPrompt || "",
+      personalityLocked: stored.personalityLocked === true,
+      speechPatternsLocked: stored.speechPatternsLocked === true
+'@ @'
+      speechPatternsPrompt: stored.speechPatternsPrompt || "",
+      looksPrompt: stored.looksPrompt || "",
+      personalityLocked: stored.personalityLocked === true,
+      speechPatternsLocked: stored.speechPatternsLocked === true,
+      looksLocked: stored.looksLocked === true
+'@
+
+Replace-Text "src\chat.js" @'
+      speechPatternsPrompt: "",
+      personalityLocked: false,
+      speechPatternsLocked: false
+'@ @'
+      speechPatternsPrompt: "",
+      looksPrompt: "",
+      personalityLocked: false,
+      speechPatternsLocked: false,
+      looksLocked: false
+'@
+
+Replace-Text "src\chat.js" @'
+  const speechField = $("speech-patterns-prompt-text");
+
+  personalityField.value = profile.personalityPrompt;
+  speechField.value = profile.speechPatternsPrompt;
+  personalityField.readOnly = profile.personalityLocked;
+  speechField.readOnly = profile.speechPatternsLocked;
+'@ @'
+  const speechField = $("speech-patterns-prompt-text");
+  const looksField = $("looks-prompt-text");
+
+  personalityField.value = profile.personalityPrompt;
+  speechField.value = profile.speechPatternsPrompt;
+  looksField.value = profile.looksPrompt;
+  personalityField.readOnly = profile.personalityLocked;
+  speechField.readOnly = profile.speechPatternsLocked;
+  looksField.readOnly = profile.looksLocked;
+'@
+
+Replace-Text "src\chat.js" @'
+  $("persona-prompt-save").disabled =
+    profile.personalityLocked && profile.speechPatternsLocked;
+'@ @'
+  $("looks-lock").textContent = profile.looksLocked ? "Unlock" : "Lock";
+  $("looks-lock").setAttribute("aria-pressed", String(profile.looksLocked));
+
+  $("persona-prompt-save").disabled =
+    profile.personalityLocked &&
+    profile.speechPatternsLocked &&
+    profile.looksLocked;
+'@
+
+Replace-Text "src\chat.js" @'
+  if (!profile.speechPatternsLocked) {
+    profile.speechPatternsPrompt = $("speech-patterns-prompt-text").value;
+  }
+
+  try {
+'@ @'
+  if (!profile.speechPatternsLocked) {
+    profile.speechPatternsPrompt = $("speech-patterns-prompt-text").value;
+  }
+  if (!profile.looksLocked) {
+    profile.looksPrompt = $("looks-prompt-text").value;
+  }
+
+  try {
+'@
+
+# Extend the lock handler to support a third independent Looks lock.
+$oldPromptLockFunction = @'
+function togglePersonaPromptLock(which) {
+  const characterId = activePromptEditorCharacter;
+  const profile = getCharacterPromptProfile(characterId);
+
+  if (which === "personality") {
+    if (!profile.personalityLocked) {
+      profile.personalityPrompt = $("personality-prompt-text").value;
+      profile.personalityLocked = true;
+    } else {
+      profile.personalityLocked = false;
+    }
+  } else {
+    if (!profile.speechPatternsLocked) {
+      profile.speechPatternsPrompt = $("speech-patterns-prompt-text").value;
+      profile.speechPatternsLocked = true;
+    } else {
+      profile.speechPatternsLocked = false;
+    }
+  }
+
+  try {
+    saveCharacterPromptProfile(characterId, profile);
+    renderPersonaPromptEditor(profile);
+    $("persona-prompt-status").textContent = profile.personalityLocked ||
+      profile.speechPatternsLocked
+        ? "Lock state saved for this character."
+        : "Both prompt sections are unlocked.";
+  } catch (error) {
+    $("persona-prompt-status").textContent =
+      `Could not save lock state: ${String(error?.message ?? error)}`;
+  }
+}
+'@
+
+$newPromptLockFunction = @'
+function togglePersonaPromptLock(which) {
+  const characterId = activePromptEditorCharacter;
+  const profile = getCharacterPromptProfile(characterId);
+
+  if (which === "personality") {
+    if (!profile.personalityLocked) {
+      profile.personalityPrompt = $("personality-prompt-text").value;
+      profile.personalityLocked = true;
+    } else {
+      profile.personalityLocked = false;
+    }
+  } else if (which === "speech") {
+    if (!profile.speechPatternsLocked) {
+      profile.speechPatternsPrompt = $("speech-patterns-prompt-text").value;
+      profile.speechPatternsLocked = true;
+    } else {
+      profile.speechPatternsLocked = false;
+    }
+  } else {
+    if (!profile.looksLocked) {
+      profile.looksPrompt = $("looks-prompt-text").value;
+      profile.looksLocked = true;
+    } else {
+      profile.looksLocked = false;
+    }
+  }
+
+  try {
+    saveCharacterPromptProfile(characterId, profile);
+    renderPersonaPromptEditor(profile);
+    $("persona-prompt-status").textContent =
+      "Lock state saved for this character.";
+  } catch (error) {
+    $("persona-prompt-status").textContent =
+      `Could not save lock state: ${String(error?.message ?? error)}`;
+  }
+}
+'@
+
+Replace-Text "src\chat.js" $oldPromptLockFunction $newPromptLockFunction
+
+Append-File "src\chat.js" @'
+
+$("looks-lock").addEventListener(
+  "click", () => togglePersonaPromptLock("looks")
+);
+'@
+
+Write-Host "Per-character Looks reference added to the prompt editor."
