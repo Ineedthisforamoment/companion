@@ -4625,3 +4625,110 @@ $("looks-lock").addEventListener(
 '@
 
 Write-Host "Per-character Looks reference added to the prompt editor."
+
+# --- M7: local date, time, and per-character interaction gap ---
+
+# Pass the current turn's locally calculated time context to Rust.
+$oldTimeSendSignature = @'
+    looks_prompt: String,
+    app: AppHandle,
+'@
+$newTimeSendSignature = @'
+    looks_prompt: String,
+    time_context: String,
+    app: AppHandle,
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldTimeSendSignature $newTimeSendSignature
+
+# Add the time context after the stable character prompts.
+$oldTimeSystemLine = @'
+    let mut system_content = system_prompt(&app, &info, &persona_prompt, &speech_patterns_prompt, &looks_prompt);
+'@
+$newTimeSystemLine = @'
+    let mut system_content = system_prompt(&app, &info, &persona_prompt, &speech_patterns_prompt, &looks_prompt);
+    if !time_context.is_empty() {
+        system_content.push_str("\n\nCurrent local time and interaction timing:\n");
+        system_content.push_str(&time_context);
+        system_content.push_str(
+            "\nUse this to maintain temporal continuity. Acknowledge a meaningful gap when natural; \
+             do not force a time-related comment into every reply."
+        );
+    }
+'@
+Replace-Text "src-tauri\src\chat.rs" $oldTimeSystemLine $newTimeSystemLine
+
+# Pass the time context along with the existing prompt-profile fields.
+$oldLooksPromptArgument = @'
+    looksPrompt: promptProfile.looksPrompt
+'@
+$newLooksPromptArgument = @'
+    looksPrompt: promptProfile.looksPrompt,
+    timeContext: buildCharacterTimeContext(
+      $("character-name").textContent.trim(),
+      new Date()
+    )
+'@
+Replace-Text "src\chat.js" $oldLooksPromptArgument $newLooksPromptArgument
+
+# Save one last-user-interaction timestamp per character in local app storage.
+Append-File "src\chat.js" @'
+
+const LAST_CHARACTER_INTERACTION_PREFIX =
+  "companion.lastCharacterInteraction.v1.";
+
+function describeInteractionGap(milliseconds) {
+  const totalMinutes = Math.floor(Math.max(0, milliseconds) / 60000);
+
+  if (totalMinutes < 1) return "less than a minute";
+
+  const totalHours = Math.floor(totalMinutes / 60);
+  const days = Math.floor(totalHours / 24);
+
+  if (days > 0) {
+    const remainingHours = totalHours % 24;
+    return `${days} day${days === 1 ? "" : "s"} and ` +
+      `${remainingHours} hour${remainingHours === 1 ? "" : "s"}`;
+  }
+
+  if (totalHours > 0) {
+    const remainingMinutes = totalMinutes % 60;
+    return `${totalHours} hour${totalHours === 1 ? "" : "s"} and ` +
+      `${remainingMinutes} minute${remainingMinutes === 1 ? "" : "s"}`;
+  }
+
+  return `${totalMinutes} minute${totalMinutes === 1 ? "" : "s"}`;
+}
+
+function buildCharacterTimeContext(characterId, now) {
+  const storageKey =
+    LAST_CHARACTER_INTERACTION_PREFIX + encodeURIComponent(characterId);
+  const timeZone =
+    Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const localDateTime = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "full",
+    timeStyle: "long"
+  }).format(now);
+
+  let previousInteractionMs = null;
+  try {
+    const stored = Number(localStorage.getItem(storageKey));
+    if (Number.isFinite(stored) && stored > 0) {
+      previousInteractionMs = stored;
+    }
+  } catch {}
+
+  const elapsedText = previousInteractionMs === null
+    ? "No previous interaction time has been recorded for this character yet."
+    : `The user's previous message to this character was ` +
+      `${describeInteractionGap(now.getTime() - previousInteractionMs)} ago.`;
+
+  // Record this user interaction now, independently for the active character.
+  try {
+    localStorage.setItem(storageKey, String(now.getTime()));
+  } catch {}
+
+  return `Local date and time: ${localDateTime}. Time zone: ${timeZone}. ${elapsedText}`;
+}
+'@
+
+Write-Host "Per-character local time and interaction-gap context generated."
