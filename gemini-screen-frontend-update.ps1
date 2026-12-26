@@ -72,10 +72,19 @@ if (-not $chatText.Contains('await openScreenWindowPicker("observe");')) {
 }
 
 # Manual observation must capture the pinned target, never whichever window
-# happens to be foregrounded.
-Replace-Text "src\chat.js" `
-  'const result = await invoke("capture_active_window");' `
-  'const result = await invoke("capture_selected_window");'
+# Use the pinned window. Skip this replacement if it is already done.
+$chatText = Read-Source "src\chat.js"
+$oldCapture = 'const result = await invoke("capture_active_window");'
+$newCapture = 'const result = await invoke("capture_selected_window");'
+
+if ($chatText.Contains($oldCapture)) {
+  $chatText = $chatText.Replace($oldCapture, $newCapture)
+}
+elseif (-not $chatText.Contains($newCapture)) {
+  throw "Could not find the screen-observation capture call in src\chat.js."
+}
+
+Write-Source "src\chat.js" $chatText
 
 # The existing Analyze button must use the burst-aware Gemini helper.
 Replace-Text "src\chat.js" @'
