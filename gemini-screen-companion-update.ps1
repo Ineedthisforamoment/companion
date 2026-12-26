@@ -655,4 +655,57 @@ Replace-Text "src-tauri\src\chat.rs" @'
         .json(&request_body)
 '@
 
+# Include Venice's actual error detail on HTTP failures (such as 403 privacy/region blocks).
+Replace-Text "src-tauri\src\chat.rs" @'
+    let status = response.status();
+    if !status.is_success() {
+        return Err(match status.as_u16() {
+            401 => "Venice did not accept that API key.".into(),
+            402 => "Your Venice API balance is too low.".into(),
+            429 => "Venice is rate-limiting requests. Wait a moment and retry.".into(),
+            code => format!("Venice screen analysis failed (HTTP {code})."),
+        });
+    }
+'@ @'
+    let status = response.status();
+    if !status.is_success() {
+        let raw_body = response.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&raw_body)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| {
+                        e.as_str()
+                            .or_else(|| e.get("message").and_then(Value::as_str))
+                    })
+                    .map(|s| s.trim().to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                raw_body
+                    .chars()
+                    .take(240)
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            });
+
+        return Err(match status.as_u16() {
+            401 => "Venice did not accept that API key.".into(),
+            402 => "Your Venice API balance is too low.".into(),
+            403 => if detail.is_empty() {
+                "Venice blocked this model (HTTP 403). Check if your API key only allows Private models, or switch the Vision model in Observe.".into()
+            } else {
+                format!("Venice blocked this request (HTTP 403): {detail}")
+            },
+            429 => "Venice is rate-limiting requests. Wait a moment and retry.".into(),
+            code => if detail.is_empty() {
+                format!("Venice screen analysis failed (HTTP {code}).")
+            } else {
+                format!("Venice screen analysis failed (HTTP {code}): {detail}")
+            },
+        });
+    }
+'@
+
 Write-Host "Gemini screen-session backend and helpers applied."
