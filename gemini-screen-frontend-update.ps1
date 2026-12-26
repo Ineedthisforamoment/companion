@@ -151,10 +151,81 @@ let screenContext = makeScreenContextForChat(draft);
   Write-Source $chatPath $chatText
 }
 
-# 4) Append window-picker, silent watcher, and Settings-panel layout wiring to chat.js.
+# 4) Append window-picker, silent watcher, live header pill, and Settings-panel layout wiring to chat.js.
 $frontendJs = @'
 
 // GEMINI_SCREEN_FRONTEND_WIRING_V1
+let screenWatchPill = null;
+
+function ensureScreenWatchPill() {
+  if (screenWatchPill) return screenWatchPill;
+  const headerActions = document.querySelector(".header-actions");
+  if (!headerActions) return null;
+
+  const pill = document.createElement("button");
+  pill.id = "screen-watch-pill";
+  pill.type = "button";
+  pill.hidden = true;
+  pill.title = "Screen watch status — click to open Settings";
+  pill.addEventListener("click", () => {
+    $("settings").hidden = false;
+  });
+  headerActions.append(pill);
+  screenWatchPill = pill;
+  return pill;
+}
+
+function setScreenWatchIndicator(state, statusMessage) {
+  const toggle = $("screen-watch-toggle");
+  const status = $("screen-watch-status");
+  const pill = ensureScreenWatchPill();
+
+  if (state === "watching") {
+    const title = selectedScreenWindow?.title || "Selected window";
+    toggle.textContent = "Stop watching";
+    toggle.setAttribute("aria-pressed", "true");
+    toggle.classList.add("is-watching");
+    status.textContent = statusMessage;
+    status.classList.remove("is-error");
+    status.classList.add("is-active");
+
+    if (pill) {
+      pill.hidden = false;
+      pill.classList.add("is-watching");
+      pill.classList.remove("is-paused");
+      pill.textContent = `Watching: ${title}`;
+      pill.title = statusMessage;
+    }
+  } else if (state === "paused") {
+    toggle.textContent = "Watch screen";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.classList.remove("is-watching");
+    status.textContent = statusMessage;
+    status.classList.remove("is-active");
+    status.classList.add("is-error");
+
+    if (pill) {
+      pill.hidden = false;
+      pill.classList.remove("is-watching");
+      pill.classList.add("is-paused");
+      pill.textContent = "Watch paused";
+      pill.title = statusMessage;
+    }
+  } else {
+    toggle.textContent = "Watch screen";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.classList.remove("is-watching");
+    status.textContent = statusMessage || "Screen watch: Off";
+    status.classList.remove("is-active", "is-error");
+
+    if (pill) {
+      pill.hidden = true;
+      pill.classList.remove("is-watching", "is-paused");
+      pill.textContent = "";
+    }
+  }
+}
+
 async function openScreenWindowPicker(action) {
   screenPickerAction = action;
 
@@ -221,13 +292,11 @@ $("screen-window-confirm").addEventListener("click", async () => {
   }
 });
 
-function stopPinnedScreenWatch(message = "Screen watch: Off") {
+function stopPinnedScreenWatch(message = "Screen watch: Off", paused = false) {
   screenWatch.active = false;
   clearTimeout(screenWatch.timer);
   screenWatch.pendingObservation = null;
-  $("screen-watch-toggle").textContent = "Watch screen";
-  $("screen-watch-toggle").setAttribute("aria-pressed", "false");
-  $("screen-watch-status").textContent = message;
+  setScreenWatchIndicator(paused ? "paused" : "off", message);
 }
 
 function startPinnedScreenWatch() {
@@ -236,10 +305,10 @@ function startPinnedScreenWatch() {
   screenWatch.busy = false;
   screenWatch.lastPixels = null;
   screenWatch.pendingObservation = null;
-  $("screen-watch-toggle").textContent = "Stop screen watch";
-  $("screen-watch-toggle").setAttribute("aria-pressed", "true");
-  $("screen-watch-status").textContent =
-    `Watching "${selectedScreenWindow.title}". Summaries are silent; no chat or TTS is generated.`;
+  setScreenWatchIndicator(
+    "watching",
+    `Watching "${selectedScreenWindow.title}". Summaries are silent; no chat or TTS is generated.`
+  );
   runPinnedScreenWatchTick();
 }
 
@@ -264,13 +333,17 @@ async function runPinnedScreenWatchTick() {
       const pending = screenWatch.pendingObservation;
       await analyzeSelectedObservation(pending);
       screenWatch.pendingObservation = null;
-      $("screen-watch-status").textContent =
-        `Watching "${selectedScreenWindow.title}". Last visual summary updated silently.`;
+      const stamp = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      setScreenWatchIndicator(
+        "watching",
+        `Watching "${selectedScreenWindow.title}" · Last silent update at ${stamp}.`
+      );
     }
   } catch (error) {
-    // Closed or minimized target: pause and report. Never fall back to another window.
+    // Closed, minimized, or API error: pause and report. Never fall back to another window.
     stopPinnedScreenWatch(
-      `Paused: ${String(error?.message ?? error)}`
+      `Paused: ${String(error?.message ?? error)}`,
+      true
     );
   } finally {
     screenWatch.busy = false;
@@ -285,7 +358,7 @@ async function runPinnedScreenWatchTick() {
 
 $("screen-watch-toggle").addEventListener("click", () => {
   if (screenWatch.active) {
-    stopPinnedScreenWatch();
+    stopPinnedScreenWatch("Screen watch: Off", false);
   } else {
     // Every start requires an explicit window choice.
     openScreenWindowPicker("watch");
@@ -303,6 +376,7 @@ $("screen-watch-toggle").addEventListener("click", () => {
   if (controlsArea && watchStatus) {
     controlsArea.insertAdjacentElement("afterend", watchStatus);
   }
+  ensureScreenWatchPill();
 }
 '@
 
@@ -312,7 +386,7 @@ $("screen-watch-toggle").addEventListener("click", () => {
   (New-Object Text.UTF8Encoding($false))
 )
 
-# 5) Add picker and watch-status styling.
+# 5) Add picker, watch-button highlight, and floating header pill styling.
 [IO.File]::AppendAllText(
   (Join-Path $PWD.Path "src\chat.css"),
   @'
@@ -330,6 +404,58 @@ $("screen-watch-toggle").addEventListener("click", () => {
 #screen-window-dialog::backdrop { background: rgba(0, 0, 0, .72); }
 #screen-window-list { display: block; margin: 8px 0; }
 #screen-watch-status { display: block; color: #b5bac1; font-size: 11px; line-height: 1.4; }
+#screen-watch-status.is-active { color: #7ce8a8; }
+#screen-watch-status.is-error { color: #ffb4a8; }
+
+button.secondary.is-watching {
+  background: #1f6f43;
+  border-color: #46c97f;
+  color: #ffffff;
+}
+button.secondary.is-watching:hover {
+  background: #268652;
+}
+
+#screen-watch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 190px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 12px;
+  background: rgba(43, 45, 49, .94);
+  color: #f2f3f5;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#screen-watch-pill::before {
+  content: "";
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #46c97f;
+}
+#screen-watch-pill.is-watching {
+  border-color: rgba(70, 201, 127, .65);
+  color: #d9ffe8;
+}
+#screen-watch-pill.is-watching::before {
+  background: #46c97f;
+  box-shadow: 0 0 8px rgba(70, 201, 127, .9);
+}
+#screen-watch-pill.is-paused {
+  border-color: rgba(245, 166, 35, .65);
+  color: #ffe3b3;
+}
+#screen-watch-pill.is-paused::before {
+  background: #f5a623;
+}
 '@,
   (New-Object Text.UTF8Encoding($false))
 )
@@ -388,4 +514,4 @@ if (-not $rustText.Contains("RECENT GAME SCREEN MEMORY")) {
 
 Write-Source $rustPath $rustText
 
-Write-Host "Frontend wiring applied: picker, pinned-window watch, silent summaries, and chat context."
+Write-Host "Frontend wiring applied: picker, live watch badge, silent summaries, and chat context."
