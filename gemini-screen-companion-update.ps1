@@ -21,6 +21,16 @@ function Replace-Text($path, $old, $new) {
   Write-Source $path $text.Replace($old, $new)
 }
 
+function Append-File($path, $text) {
+  $full = Join-Path $PWD.Path $path
+  New-Item -ItemType Directory -Force (Split-Path $full) | Out-Null
+  [IO.File]::AppendAllText(
+    $full,
+    $text,
+    (New-Object Text.UTF8Encoding($false))
+  )
+}
+
 function Invoke-BaseUpdate($name) {
   $scriptPath = Join-Path $PSScriptRoot $name
   if (-not (Test-Path $scriptPath)) {
