@@ -16,7 +16,8 @@ function Replace-Text($path, $old, $new) {
   $old = $old.Replace("`r`n", "`n")
   $new = $new.Replace("`r`n", "`n")
   if (-not $text.Contains($old)) {
-    throw "Expected source text not found in ${path}. No later steps were applied."
+    $preview = $old.Substring(0, [Math]::Min(160, $old.Length)).Replace("`n", "\n")
+    throw "Expected source text not found in ${path}. Missing snippet: $preview"
   }
   Write-Source $path $text.Replace($old, $new)
 }
@@ -32,7 +33,7 @@ if ($js.Contains("GEMINI_SCREEN_FRONTEND_WIRING_V1")) {
   throw "The frontend wiring already appears to be installed."
 }
 
-# Keep only one copy of the picker dialog if the backend updater inserted it twice.
+# Defensively keep only one copy of the picker dialog in chat.html.
 $html = Read-Source "src\chat.html"
 $dialogMatches = [regex]::Matches($html, '(?s)<dialog id="screen-window-dialog">.*?</dialog>')
 for ($i = $dialogMatches.Count - 1; $i -ge 1; $i--) {
@@ -44,9 +45,7 @@ if ($dialogMatches.Count -eq 0) {
 }
 Write-Source "src\chat.html" $html
 
-# A selected, pinned window is required for both one-shot observation and Watch.
-# Ensure Observe opens the picker when no window has been selected,
-# and uses only the pinned window for capture.
+# 1) Patch chat.js Observe click handler: require a pinned window and use capture_selected_window.
 $chatPath = "src\chat.js"
 $chatText = Read-Source $chatPath
 
@@ -55,7 +54,7 @@ if (-not $chatText.Contains('await openScreenWindowPicker("observe");')) {
   $listenerMatches = [regex]::Matches($chatText, $listenerPattern)
 
   if ($listenerMatches.Count -ne 1) {
-    throw "Expected one Observe-window click handler; found $($listenerMatches.Count)."
+    throw "Expected one Observe-window click handler in chat.js; found $($listenerMatches.Count)."
   }
 
   $match = $listenerMatches[0]
@@ -73,7 +72,6 @@ if (-not $chatText.Contains('await openScreenWindowPicker("observe");')) {
 
 $oldCapture = 'const result = await invoke("capture_active_window");'
 $newCapture = 'const result = await invoke("capture_selected_window");'
-
 if ($chatText.Contains($oldCapture)) {
   $chatText = $chatText.Replace($oldCapture, $newCapture)
 }
@@ -81,8 +79,13 @@ elseif (-not $chatText.Contains($newCapture)) {
   throw "Could not find the Observe-window capture call in chat.js."
 }
 
+$chatText = $chatText.Replace(
+  'button.textContent = "Observe active window";',
+  'button.textContent = "Observe selected window";'
+)
 Write-Source $chatPath $chatText
-# The existing Analyze button must use the burst-aware Gemini helper.
+
+# 2) Patch chat.js manual Describe button to use burst-aware analyzeSelectedObservation.
 Replace-Text "src\chat.js" @'
     const description = await invoke("analyze_screen_configurable", {
       imageDataUrl: observedImageDataUrl,
@@ -94,7 +97,7 @@ Replace-Text "src\chat.js" @'
 '@ @'
     const description = await analyzeSelectedObservation({
       imageDataUrl: observedImageDataUrl,
-      windowTitle: observedWindowTitle,
+      title: observedWindowTitle,
       ocrText: $("observe-text").value.trim()
     });
 '@
@@ -111,12 +114,23 @@ Replace-Text "src\chat.js" @'
     ].filter(Boolean).join("\n").trim();
 '@
 
-# Pass recent visual context to the conversation request. The Rust half must
-# accept this optional screen_context field as well.
-Replace-Text "src\chat.js" @'
-    const result = await invoke("send_message", { text: draft, requestId: thisRequest });
-'@ @'
-    let screenContext = makeScreenContextForChat(draft);
+# 3) Patch chat.js send_message invocation (preserving voiceMode, prompts, and timeContext).
+$chatText = Read-Source $chatPath
+if (-not $chatText.Contains("screenContext")) {
+  $sendPattern = '(?s)const result = await invoke\("send_message",\s*\{(.*?)\}\);'
+  $sendMatches = [regex]::Matches($chatText, $sendPattern)
+  if ($sendMatches.Count -ne 1) {
+    throw "Expected one invoke('send_message', ...) call in chat.js; found $($sendMatches.Count)."
+  }
+
+  $m = $sendMatches[0]
+  $existingFields = $m.Groups[1].Value.TrimEnd()
+  if (-not $existingFields.EndsWith(",")) {
+    $existingFields += ","
+  }
+
+  $replacementSend = @'
+let screenContext = makeScreenContextForChat(draft);
 
     if (isExplicitScreenQuestion(draft) && selectedScreenWindow) {
       try {
@@ -129,12 +143,15 @@ Replace-Text "src\chat.js" @'
     }
 
     const result = await invoke("send_message", {
-      text: draft,
-      requestId: thisRequest,
-      screenContext
-    });
-'@
+'@ + $existingFields + "`n    screenContext`n  });"
 
+  $chatText = $chatText.Substring(0, $m.Index) +
+    $replacementSend +
+    $chatText.Substring($m.Index + $m.Length)
+  Write-Source $chatPath $chatText
+}
+
+# 4) Append window-picker, silent watcher, and Settings-panel layout wiring to chat.js.
 $frontendJs = @'
 
 // GEMINI_SCREEN_FRONTEND_WIRING_V1
@@ -160,7 +177,9 @@ async function openScreenWindowPicker(action) {
       ? "Select the game window. Companion windows are filtered out."
       : "No eligible external windows were found.";
     $("screen-window-confirm").disabled = !windows?.length;
-    $("screen-window-dialog").showModal();
+    if (!$("screen-window-dialog").open) {
+      $("screen-window-dialog").showModal();
+    }
   } catch (error) {
     status.textContent = String(error?.message ?? error);
   }
@@ -202,7 +221,7 @@ $("screen-window-confirm").addEventListener("click", async () => {
   }
 });
 
-function stopPinnedScreenWatch(message = "Off") {
+function stopPinnedScreenWatch(message = "Screen watch: Off") {
   screenWatch.active = false;
   clearTimeout(screenWatch.timer);
   screenWatch.pendingObservation = null;
@@ -220,7 +239,7 @@ function startPinnedScreenWatch() {
   $("screen-watch-toggle").textContent = "Stop screen watch";
   $("screen-watch-toggle").setAttribute("aria-pressed", "true");
   $("screen-watch-status").textContent =
-    "Watching the selected window. Summaries are silent; no chat or TTS is generated.";
+    `Watching "${selectedScreenWindow.title}". Summaries are silent; no chat or TTS is generated.`;
   runPinnedScreenWatchTick();
 }
 
@@ -229,7 +248,7 @@ async function runPinnedScreenWatchTick() {
   screenWatch.busy = true;
 
   try {
-    // This endpoint is pinned by window ID + PID; it never follows focus.
+    // Pinned by window ID + PID; focus changes never switch targets.
     const observation = await invoke("capture_selected_window");
     const pixels = await grayThumbnail(observation.thumbnailDataUrl);
     const changed = !screenWatch.lastPixels ||
@@ -246,12 +265,12 @@ async function runPinnedScreenWatchTick() {
       await analyzeSelectedObservation(pending);
       screenWatch.pendingObservation = null;
       $("screen-watch-status").textContent =
-        "Watching the selected window. Last visual summary updated silently.";
+        `Watching "${selectedScreenWindow.title}". Last visual summary updated silently.`;
     }
   } catch (error) {
-    // Closed or minimized target: pause. Never fall back to another window.
+    // Closed or minimized target: pause and report. Never fall back to another window.
     stopPinnedScreenWatch(
-      `Paused: ${String(error?.message ?? error)}. Restore/select the game window to resume.`
+      `Paused: ${String(error?.message ?? error)}`
     );
   } finally {
     screenWatch.busy = false;
@@ -272,6 +291,19 @@ $("screen-watch-toggle").addEventListener("click", () => {
     openScreenWindowPicker("watch");
   }
 });
+
+// Place the Watch button and status neatly inside Settings beside Observe.
+{
+  const controlsArea = $("settings-main-actions");
+  const watchButton = $("screen-watch-toggle");
+  const watchStatus = $("screen-watch-status");
+  if (controlsArea && watchButton) {
+    controlsArea.append(watchButton);
+  }
+  if (controlsArea && watchStatus) {
+    controlsArea.insertAdjacentElement("afterend", watchStatus);
+  }
+}
 '@
 
 [IO.File]::AppendAllText(
@@ -280,7 +312,7 @@ $("screen-watch-toggle").addEventListener("click", () => {
   (New-Object Text.UTF8Encoding($false))
 )
 
-# Add minimal picker styling.
+# 5) Add picker and watch-status styling.
 [IO.File]::AppendAllText(
   (Join-Path $PWD.Path "src\chat.css"),
   @'
@@ -297,32 +329,36 @@ $("screen-watch-toggle").addEventListener("click", () => {
 }
 #screen-window-dialog::backdrop { background: rgba(0, 0, 0, .72); }
 #screen-window-list { display: block; margin: 8px 0; }
+#screen-watch-status { display: block; color: #b5bac1; font-size: 11px; line-height: 1.4; }
 '@,
   (New-Object Text.UTF8Encoding($false))
 )
 
-# Rust bridge: the frontend sends screenContext; keep it separate from saved chat messages.
-Replace-Text "src-tauri\src\chat.rs" @'
-pub async fn send_message(
-    text: String,
-    request_id: String,
-'@ @'
-pub async fn send_message(
-    text: String,
-    screen_context: Option<String>,
-    request_id: String,
-'@
+# 6) Rust bridge: accept optional screen_context in send_message and pass it
+#    as a separate temporary system message (never appended to saved user text).
+$rustPath = "src-tauri\src\chat.rs"
+$rustText = Read-Source $rustPath
 
-Replace-Text "src-tauri\src\chat.rs" @'
-    let mut messages = vec![json!({
-        "role": "system",
-        "content": system_prompt(&app, &info)
-    })];
-'@ @'
-    let mut messages = vec![json!({
-        "role": "system",
-        "content": system_prompt(&app, &info)
-    })];
+if (-not $rustText.Contains("screen_context: Option<String>")) {
+  $sigPattern = '(?s)(pub async fn send_message\([^)]*?)(    app: AppHandle,)'
+  if (-not [regex]::IsMatch($rustText, $sigPattern)) {
+    throw "Could not find send_message signature with 'app: AppHandle,' in src-tauri\src\chat.rs."
+  }
+  $rustText = [regex]::Replace(
+    $rustText,
+    $sigPattern,
+    '${1}    screen_context: Option<String>,' + "`n" + '${2}',
+    1
+  )
+}
+
+if (-not $rustText.Contains("RECENT GAME SCREEN MEMORY")) {
+  $msgBlockPattern = '(?s)(let mut messages = vec!\[json!\(\{\s*"role": "system",\s*"content": [^}]+\}\)\];)'
+  if (-not [regex]::IsMatch($rustText, $msgBlockPattern)) {
+    throw "Could not find system messages initialization in send_message in src-tauri\src\chat.rs."
+  }
+
+  $screenSysAppend = @'
 
     if let Some(screen_context) = screen_context {
         let clipped: String = screen_context.chars().take(3000).collect();
@@ -341,5 +377,15 @@ Replace-Text "src-tauri\src\chat.rs" @'
         }
     }
 '@
+
+  $rustText = [regex]::Replace(
+    $rustText,
+    $msgBlockPattern,
+    ('${1}' + $screenSysAppend),
+    1
+  )
+}
+
+Write-Source $rustPath $rustText
 
 Write-Host "Frontend wiring applied: picker, pinned-window watch, silent summaries, and chat context."
