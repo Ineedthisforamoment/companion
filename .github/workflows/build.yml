@@ -31,6 +31,8 @@ jobs:
           ../voice-playback-update.ps1
           ../voice-streaming-update.ps1
           ../voice-layout-update.ps1
+          ../gemini-screen-companion-update.ps1
+          ../gemini-screen-frontend-update.ps1
 
       - name: Install packages
         working-directory: companion
