@@ -37,6 +37,7 @@ jobs:
           ../voice-input-update.ps1
           ../screen-context-handoff-update.ps1
           ../proactive-game-comments-update.ps1
+          ../voice-build-fix-update.ps1
 
       - name: Install packages
         working-directory: companion
