@@ -45,18 +45,20 @@ if ($dialogMatches.Count -eq 0) {
 Write-Source "src\chat.html" $html
 
 # A selected, pinned window is required for both one-shot observation and Watch.
+# Ensure Observe opens the picker when no window has been selected,
+# and uses only the pinned window for capture.
 $chatPath = "src\chat.js"
 $chatText = Read-Source $chatPath
 
 if (-not $chatText.Contains('await openScreenWindowPicker("observe");')) {
-  $pattern = '(?m)^([ \t]*)\$\("observe-window"\)\.addEventListener\("click", async \(\) => \{$'
-  $matches = [regex]::Matches($chatText, $pattern)
+  $listenerPattern = '(?m)^([ \t]*)\$\("observe-window"\)\.addEventListener\("click",\s*async\s*\(\)\s*=>\s*\{[ \t]*$'
+  $listenerMatches = [regex]::Matches($chatText, $listenerPattern)
 
-  if ($matches.Count -ne 1) {
-    throw "Expected one observe-window click handler; found $($matches.Count)."
+  if ($listenerMatches.Count -ne 1) {
+    throw "Expected one Observe-window click handler; found $($listenerMatches.Count)."
   }
 
-  $match = $matches[0]
+  $match = $listenerMatches[0]
   $indent = $match.Groups[1].Value
   $guard = $match.Value +
     "`n" + $indent + '  if (!selectedScreenWindow) {' +
@@ -67,13 +69,8 @@ if (-not $chatText.Contains('await openScreenWindowPicker("observe");')) {
   $chatText = $chatText.Substring(0, $match.Index) +
     $guard +
     $chatText.Substring($match.Index + $match.Length)
-
-  Write-Source $chatPath $chatText
 }
 
-# Manual observation must capture the pinned target, never whichever window
-# Use the pinned window. Skip this replacement if it is already done.
-$chatText = Read-Source "src\chat.js"
 $oldCapture = 'const result = await invoke("capture_active_window");'
 $newCapture = 'const result = await invoke("capture_selected_window");'
 
@@ -81,11 +78,10 @@ if ($chatText.Contains($oldCapture)) {
   $chatText = $chatText.Replace($oldCapture, $newCapture)
 }
 elseif (-not $chatText.Contains($newCapture)) {
-  throw "Could not find the screen-observation capture call in src\chat.js."
+  throw "Could not find the Observe-window capture call in chat.js."
 }
 
-Write-Source "src\chat.js" $chatText
-
+Write-Source $chatPath $chatText
 # The existing Analyze button must use the burst-aware Gemini helper.
 Replace-Text "src\chat.js" @'
     const description = await invoke("analyze_screen_configurable", {
