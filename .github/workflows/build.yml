@@ -33,6 +33,7 @@ jobs:
           ../voice-layout-update.ps1
           ../gemini-screen-companion-update.ps1
           ../gemini-screen-frontend-update.ps1
+           ../monthly-cost-update.ps1
 
       - name: Install packages
         working-directory: companion
