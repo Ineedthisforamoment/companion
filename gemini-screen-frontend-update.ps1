@@ -45,17 +45,31 @@ if ($dialogMatches.Count -eq 0) {
 Write-Source "src\chat.html" $html
 
 # A selected, pinned window is required for both one-shot observation and Watch.
-Replace-Text "src\chat.js" @'
-$("observe-window").addEventListener("click", async () => {
-  const button = $("observe-window");
-'@ @'
-$("observe-window").addEventListener("click", async () => {
-  if (!selectedScreenWindow) {
-    await openScreenWindowPicker("observe");
-    return;
+$chatPath = "src\chat.js"
+$chatText = Read-Source $chatPath
+
+if (-not $chatText.Contains('await openScreenWindowPicker("observe");')) {
+  $pattern = '(?m)^([ \t]*)\$\("observe-window"\)\.addEventListener\("click", async \(\) => \{$'
+  $matches = [regex]::Matches($chatText, $pattern)
+
+  if ($matches.Count -ne 1) {
+    throw "Expected one observe-window click handler; found $($matches.Count)."
   }
-  const button = $("observe-window");
-'@
+
+  $match = $matches[0]
+  $indent = $match.Groups[1].Value
+  $guard = $match.Value +
+    "`n" + $indent + '  if (!selectedScreenWindow) {' +
+    "`n" + $indent + '    await openScreenWindowPicker("observe");' +
+    "`n" + $indent + '    return;' +
+    "`n" + $indent + '  }'
+
+  $chatText = $chatText.Substring(0, $match.Index) +
+    $guard +
+    $chatText.Substring($match.Index + $match.Length)
+
+  Write-Source $chatPath $chatText
+}
 
 # Manual observation must capture the pinned target, never whichever window
 # happens to be foregrounded.
