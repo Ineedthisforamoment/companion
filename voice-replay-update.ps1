@@ -254,23 +254,22 @@ pub fn save_voice_reply_audio(
         let _ = fs::remove_file(audio_dir.join(&filename));
         return Err("The chat reply was not found; its audio was not saved.".into());
     };
+let safe_playback_rate = if playback_rate.is_finite() {
+        playback_rate.clamp(0.5, 2.0)
+    } else {
+        1.0
+    };
 
     message.audio_file = Some(stem.clone());
     message.audio_mime_type = Some(normalized_mime.clone());
-    message.audio_playback_rate = Some(
-        if playback_rate.is_finite() {
-            playback_rate.clamp(0.5, 2.0)
-        } else {
-            1.0
-        }
-    );
+    message.audio_playback_rate = Some(safe_playback_rate);
 
     save_history(&app, &character, &history)?;
 
     Ok(SavedVoiceReplyAudio {
         audio_file: stem,
         audio_mime_type: normalized_mime,
-        audio_playback_rate: message.audio_playback_rate.unwrap_or(1.0),
+        audio_playback_rate: safe_playback_rate,
     })
 }
 
