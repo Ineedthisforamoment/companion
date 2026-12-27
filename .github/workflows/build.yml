@@ -35,8 +35,10 @@ jobs:
           ../gemini-screen-frontend-update.ps1
            ../monthly-cost-update.ps1
           ../voice-input-update.ps1
+          ../voice-hotkey-update.ps1
           ../screen-context-handoff-update.ps1
           ../proactive-game-comments-update.ps1
+          ../proactive-game-comments-fix-update.ps1
           ../voice-replay-update.ps1
           ../voice-build-fix-update.ps1
 
@@ -48,6 +50,7 @@ jobs:
         working-directory: companion/src-tauri
         run: |
           cargo add tauri --features tray-icon
+          cargo add tauri-plugin-global-shortcut
           cargo add serde --features derive
           cargo add serde_json
           cargo add reqwest@0.12 --no-default-features --features "json,rustls-tls,stream,multipart"
